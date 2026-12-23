@@ -76,8 +76,47 @@ function ns.KnownTabs()
   return list
 end
 
+-- guild.bank[tab] = { t, locked, items = { [slot] = { link, qty } } }: the bank as you last
+-- saw it, to look at when you're somewhere else
+local function LastSeen(tab)
+  local guild = ns.Guild()
+  return guild and guild.bank and guild.bank[tab]
+end
+
+-- when that was. nil if you're looking at the real thing, or never did
+function ns.LastLook()
+  local guild, oldest = ns.Guild(), nil
+  if ns.BankReady() or not guild then return nil end
+  for _, tab in pairs(guild.bank or {}) do oldest = math.min(oldest or tab.t, tab.t) end
+  return oldest
+end
+
+-- fn(tab, name) for every tab: the real ones once they're loaded, before that the last look
+local function EachTab(fn)
+  if ns.BankReady() then return Tabs(fn) end
+  local guild = ns.Guild()
+  for tab = 1, MAX_GUILDBANK_TABS or 8 do
+    if LastSeen(tab) then fn(tab, guild.tabs and guild.tabs[tab]) end
+  end
+end
+
+-- icon, qty, locked, link of a slot, from the same place
+function ns.BankSlot(tab, slot)
+  if ns.BankReady() then
+    local icon, qty, locked = GetGuildBankItemInfo(tab, slot)
+    return icon, qty, locked, GetGuildBankItemLink(tab, slot)
+  end
+  local seen = LastSeen(tab)
+  local item = seen and seen.items[slot]
+  if item then return ns.Icon(item[1]), item[2], false, item[1] end
+end
+
 -- your rank can look at it, but not take anything out
-local function IsLocked(tab) return select(5, GetGuildBankTabInfo(tab)) == 0 end
+local function IsLocked(tab)
+  if ns.BankReady() then return select(5, GetGuildBankTabInfo(tab)) == 0 end
+  local seen = LastSeen(tab)
+  return seen and seen.locked or false
+end
 
 -- tabs start switched on, protected ones off. flipped are the ones you clicked. locked ones are always off
 local function IsShown(guild, tab)
@@ -89,7 +128,7 @@ end
 -- { { tab, name, protected, locked, shown } }. protected tabs are only ever shown to look at
 function ns.BankTabs()
   local guild, list = ns.Guild(), {}
-  Tabs(function(tab, name)
+  EachTab(function(tab, name)
     list[#list + 1] = { tab = tab, name = name and name ~= "" and name or "Tab " .. tab,
       protected = IsProtected(guild, tab), locked = IsLocked(tab), shown = IsShown(guild, tab) }
   end)
@@ -111,13 +150,12 @@ end
 function ns.ScanBank(protected, shownOnly)
   local guild = ns.Guild()
   local items = {}
-  Tabs(function(tab)
+  EachTab(function(tab)
     if IsProtected(guild, tab) ~= (protected or false) or shownOnly and not IsShown(guild, tab) then return end
     for slot = 1, SLOTS do
-      local link = GetGuildBankItemLink(tab, slot)
+      local icon, qty, locked, link = ns.BankSlot(tab, slot)
       local key = ns.ItemKey(link)
       if key then
-        local icon, qty, locked = GetGuildBankItemInfo(tab, slot)
         local item = items[key]
         if not item then
           item = { key = key, link = link, qty = 0, icon = icon, stacks = {} }
@@ -139,12 +177,33 @@ function ns.BagCounts()
   return n, links
 end
 
+-- a tab that's still loading looks empty too. so an empty one only counts once you've been
+-- here for a bit, and not while the bank closes. until then we keep what we saw before
+local SURE = 5 -- seconds after opening the bank
+local openedAt = 0
+local function Remember(closing)
+  local guild = ns.Guild()
+  if not guild or not ns.BankReady() then return end
+  local old, bank = guild.bank or {}, {}
+  Tabs(function(tab)
+    local seen, loading = { t = time(), locked = IsLocked(tab), items = {} }, false
+    for slot = 1, SLOTS do
+      local icon, qty, _, link = ns.BankSlot(tab, slot)
+      if link then seen.items[slot] = { link, qty or 1 } elseif icon then loading = true end
+    end
+    local wasEmpty = old[tab] and not next(old[tab].items)
+    if not next(seen.items) and not wasEmpty and (closing or GetTime() - openedAt < SURE) then loading = true end
+    if loading then bank[tab] = old[tab] else bank[tab] = seen end
+  end)
+  if next(bank) then guild.bank = bank end
+end
+
 local SettleSoon
 
 -- compare bags and bank with the last known state. an item that left one and
 -- arrived in the other was moved by you. if only one side changed for a few
 -- seconds, it was something else (another member, food you ate): accept it
-local function Settle()
+local function Settle(closing)
   -- a stack on its way to another slot isn't a withdrawal. sorting asks for this when it's done
   if not isOpen or not ready or ns.Sorting() then return end
   local bags, links = ns.BagCounts()
@@ -193,6 +252,7 @@ local function Settle()
       oneSided[key] = nil
     end
   end
+  Remember(closing)
   ns.ResolveDonors()
   ns.Changed()
 end
@@ -523,15 +583,17 @@ end
 
 local function SetBaseline()
   if not isOpen then return end
+  ready = true
   bagBase = ns.BagCounts()
   bankBase, protectedBase = BankCounts()
-  ready = true
+  Remember()
+  C_Timer.After(SURE, SettleSoon) -- for the tabs that really are empty
   ns.Changed()
 end
 
 ns.On("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", function(kind)
   if kind ~= BANKER or not ns.Guild() then return end
-  isOpen, ready = true, false
+  isOpen, ready, openedAt = true, false, GetTime()
   wipe(expect)
   wipe(oneSided)
   local current = GetCurrentGuildBankTab()
@@ -549,7 +611,7 @@ end)
 ns.On("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", function(kind)
   if kind ~= BANKER then return end
   ns.StopSort("The bank closed, so sorting stopped.")
-  Settle()
+  Settle(true)
   isOpen, ready = false, false
   ns.Changed()
 end)

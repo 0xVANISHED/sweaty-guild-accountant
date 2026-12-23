@@ -48,8 +48,9 @@ local function Widget(kind)
   end })
 end
 W.frames, W.texts = {}, {}
-CreateFrame = function(kind, name, _, template)
+CreateFrame = function(kind, name, parent, template)
   local w = Widget(kind)
+  w.parent = parent
   if template == "InputScrollFrameTemplate" then w.EditBox = Widget("EditBox") W.editbox = w.EditBox end
   if name then _G[name] = w end
   if template == 'MoneyInputFrameTemplate' then w.copper = 0 end
@@ -110,7 +111,11 @@ C_Item = {
     local i = Item(link)
     if not i or i.loading then return end
     if type(link) == "string" then link = link:gsub("%[%]", "[" .. i[1] .. "]") end
-    return i[1], link, i[2], i[8] or 1, i[3], "", "", i[4], i[9] or "", 134400, i[5], i[6], i[7], i[10] or 2, 0, nil, i[6] == 7
+    return i[1], link, i[2], i[8] or 1, i[3], "", "", i[4], i[9] or "", i[11] or 134400, i[5], i[6], i[7], i[10] or 2, 0, nil, i[6] == 7
+  end,
+  GetItemInfoInstant = function(link) -- never has to load
+    local i = Item(link)
+    return tonumber(link:match("item:(%d+)")), "", "", i[9] or "", i[11] or 134400, i[6], i[7]
   end,
   GetItemQualityColor = function(q) return q / 5, 1, 1, "ffffffff" end,
   DoesItemExist = function(l) return W.bags[l.slot] ~= nil end,

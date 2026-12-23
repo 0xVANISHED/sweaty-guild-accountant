@@ -1815,11 +1815,11 @@ Test("tab switches: hide a tab, and Sell leaves it alone", function()
     Eq(On("Tab 1"), false) Eq(ns.ScanBank(false, true)["10"], nil) Eq(ns.ScanBank()["10"].qty, 20)
     Take(ns, ORE) Eq(#ns.Guild().lots, 0)
     Box("Tab 1"):Click() W.Advance(1) Take(ns, ORE) Eq(Lot(ns, 1).hand, 20)
-    -- the row says what it's for, and is gone away from the bank
+    -- the row says what it's for. away from the bank it stays, for the last known inventory
     local says = {} GameTooltip.AddLine = function(_, t) says[#says + 1] = t end
     for _, f in ipairs(W.frames) do if f.shown and f.scripts.OnEnter and not f.tab and not f.item then f.scripts.OnEnter(f) end end GameTooltip.AddLine = nil
     assert(table.concat(says, " "):find("Bank tabs On: its items are in the list.", 1, true)) CloseBank() W.Advance(1)
-    for _, f in ipairs(W.frames) do if f.tab then Eq(f.shown, false) end end
+    Eq(On("Reserve"), false) Eq(On("Tab 1"), true) Box("Reserve"):Click() W.Advance(1) Eq(Rows(), "Copper Ore look, Flask of Tests look")
     DaylightUI = nil
   end
 end)
@@ -1841,6 +1841,69 @@ Test("a tab that's locked for your rank is off by itself, and back on once it is
   -- and back
   W.locked = nil ns.ShowTab("bank") W.Fire("GUILD_ROSTER_UPDATE") W.Advance(1) Eq(Box(1).checked, true) Eq(Box(1).enabled, true)
   Take(ns, SWORD) Eq(Lot(ns, 1).hand, 1)
+end)
+
+-- the orange border on the page that's open: what it says, or nil when there's none
+local function Border() for _, f in ipairs(W.frames) do if f.says and f.shown and f.parent.shown then return f.says.text end end end
+local function BankRows()
+  local t = {}
+  for _, f in ipairs(W.frames) do if f.shown and f.item and f.take then t[#t + 1] = f.item.name .. " " .. f.item.qty .. (f.take.shown and " sell" or "") f.scripts.OnEnter(f) end end
+  table.sort(t) return table.concat(t, ", ")
+end
+
+Test("away from the bank you see how it looked last time, with a border that says so", function()
+  for _, daylight in ipairs({ false, true }) do
+    if daylight then FakeDaylight() end
+    W.frames, W.texts = {}, {}
+    local ns = Reset() W.bank, W.reserve = { { id = ORE, qty = 20 }, [50] = { id = SWORD, qty = 1 } }, { { id = FLASK, qty = 5 } }
+    ns.ShowTab("bank") Eq(Border(), nil, "never been there") Eq(BankRows(), "") Eq(ns.LastLook(), nil)
+    OpenBank() Eq(Border(), nil, "the real thing") Eq(BankRows(), "Copper Ore 20 sell, Sword of Testing 1 sell")
+    Take(ns, SWORD) CloseBank() Eq(BankRows(), "Copper Ore 20") Eq(Border(), "Last known inventory (just now). Open the guild bank to update it.")
+    -- a day later, after a restart, somebody else was there
+    local link = GetGuildBankItemLink GetGuildBankItemLink = function() error("not there") end
+    W.frames, W.texts = {}, {} ns = Load(ns.db) W.Advance(26 * 3600) ns.ShowTab("bank")
+    Eq(BankRows(), "Copper Ore 20") Eq(Border(), "Last known inventory (26 hours ago). Open the guild bank to update it.")
+    local lots = #ns.Guild().lots Take(ns, ORE) Eq(#ns.Guild().lots, lots, "can't sell from a picture") assert(W.prints[#W.prints]:find("Open the guild bank first"))
+    GetGuildBankItemLink = link W.bank = { { id = ORE, qty = 7 } }
+    W.Fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", 10) W.Advance(0.5) Eq(Border(), "Loading the guild bank...") Eq(BankRows(), "Copper Ore 20")
+    W.Advance(1.5) Eq(Border(), nil, "live again, no reload") Eq(BankRows(), "Copper Ore 7 sell")
+    -- the other pages have no border
+    CloseBank() assert(Border()) DaylightUI = nil
+  end
+end)
+
+Test("the last look has the item's own icon, the bank can say question mark", function()
+  W.frames, W.texts = {}, {}
+  local ns = Reset() W.bank = { { id = ORE, qty = 20 } } W.items[ORE][11] = 4321 OpenBank() Eq((ns.BankSlot(1, 1)), 134400) CloseBank() ns.ShowTab("bank")
+  local function Shows(icon) for _, t in ipairs(W.texts) do if type(t.text) == "string" and t.text:find("|T" .. icon .. ":16|t", 1, true) then return true end end return false end
+  Eq(ns.ScanBank()["10"].icon, 4321) Eq(Shows(4321), true) Eq(Shows(134400), false) Eq(ns.SortPreview(1).now[1].icon, 4321)
+  W.items[ORE].loading = true Eq((ns.BankSlot(1, 1)), 4321, "before it has loaded") W.items[ORE].loading, W.items[ORE][11] = nil, nil
+end)
+
+Test("the last look only believes a tab is empty once it had time to load", function()
+  W.frames, W.texts = {}, {}
+  local ns = Reset() W.bank, W.reserve = { { id = ORE, qty = 20 } }, { { id = FLASK, qty = 5 } } OpenBank() CloseBank() ns.ShowTab("bank")
+  local function Seen(tab) local bank = ns.Guild().bank return bank[tab] and bank[tab].items end
+  Eq(Seen(1)[1][2], 20) Eq(Seen(2)[1][2], 5)
+  local full = W.bank W.bank = {} OpenBank() Eq(Seen(1)[1][2], 20, "still loading") CloseBank() Eq(BankRows(), "Copper Ore 20")
+  OpenBank() W.bank = full W.Fire("GUILDBANKBAGSLOTS_CHANGED") W.Advance(1) Eq(Seen(1)[1][2], 20) W.bank = {} W.Advance(6) Eq(next(Seen(1)), nil, "it's really empty") Eq(Seen(2)[1][2], 5)
+  W.bank = full W.Fire("GUILDBANKBAGSLOTS_CHANGED") W.Advance(1) Eq(Seen(1)[1][2], 20)
+  W.bank, W.reserve = {}, {} CloseBank() Eq(Seen(1)[1][2], 20, "the game forgets the bank as it closes") Eq(Seen(2)[1][2], 5)
+  -- an item without a link yet, and a tab that's gone
+  W.bank, W.reserve = { { id = ORE, qty = 3 } }, nil local link = GetGuildBankItemLink GetGuildBankItemLink = function() end OpenBank() Eq(Seen(1)[1][2], 20) Eq(Seen(2), nil)
+  GetGuildBankItemLink = link W.Fire("GUILDBANKBAGSLOTS_CHANGED") W.Advance(1) Eq(Seen(1)[1][2], 3) CloseBank()
+end)
+
+Test("the Sort bank page shows the last look too, but doesn't sort", function()
+  W.frames, W.texts = {}, {}
+  local ns = Reset() W.bank, W.reserve = MessyTab(), MessyTab() OpenBank() W.locked = { [2] = true } ns.ShowTab("sort") Eq(Border(), nil)
+  local moves = ns.SortPreview(1).moves CloseBank() W.locked = nil local before = Picture(W.bank)
+  assert(Border():find("Last known inventory", 1, true)) Eq(ns.SortPreview(1).moves, moves) Eq(ns.BankTabs()[2].locked, true, "as it was")
+  local go for _, f in ipairs(W.frames) do if f.text == "Sort this tab" then go = f end end Eq(go.enabled, false)
+  local label for _, t in ipairs(W.texts) do label = label or t.text == "Last known" end Eq(label, true)
+  ns.SortTab(ns.BankTabs()[1]) Eq(ns.Sorting(), nil) W.Advance(5) Eq(Picture(W.bank), before)
+  ns.MoveGroup("Armor", "Potions") Eq(ns.SortPreview(1).legend[1].name, "Armor", "you can still plan")
+  OpenBank() Eq(Border(), nil) ns.ShowTab("sort") Eq(go.enabled, true) SortIt(ns) W.Advance(60) CloseBank() ns.ShowTab("sort") Eq(ns.SortPreview(1).moves, 0, "it remembers the sorted tab")
 end)
 
 for _, t in ipairs(tests) do

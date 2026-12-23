@@ -160,9 +160,8 @@ local function Id(item) return item and item.id end
 local function Read(tab)
   local now, by = {}, ns.db.settings.sortBy
   for slot = 1, SLOTS do
-    local icon, qty, locked = GetGuildBankItemInfo(tab, slot)
+    local icon, qty, locked, link = ns.BankSlot(tab, slot)
     if icon then
-      local link = GetGuildBankItemLink(tab, slot)
       if not link then return nil end
       local name, _, quality, level, _, _, _, max, equip, _, _, class, sub, bind = C_Item.GetItemInfo(link)
       if not name then return nil end
