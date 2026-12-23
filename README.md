@@ -12,6 +12,7 @@ World of Warcraft Forever addon. Sells guild bank items on the auction house, ke
 - keeps your own auctions out of the guild's numbers
 - shows what you owe the guild, and pays it
 - writes a receipt for Discord: what sold, what's listed, who donated it
+- sorts the bank, one tab at a time
 
 ## Prerequisites
 
@@ -44,6 +45,8 @@ From source: copy `SweatyGuildAccountant` and `SweatyGuildAccountant_Data` into 
 3. Open your mail. Sales are booked by themselves.
 4. Open the guild bank. **Ledger > Pay the guild**.
 
+**Sort bank** tidies up one bank tab. Pick it, check the preview, click **Sort this tab**. Every kind of item gets its own columns: potions, recipes, trade goods and so on. Quest items, raid drops and keys get their own spot on the far right. All of it goes to the right, so new deposits land on the left. Drag the groups to change their order. Right-click an item to move it in or out of the quest and raid group. Inside a group it goes by rarity, value or type. Half stacks get joined. The game limits how fast things move in the guild bank, so a messy tab takes a bit. Sorting never shows up in the ledger.
+
 Undercut auctions say by how much, in color:
 
 - green: a little, likely to sell anyway
@@ -57,7 +60,7 @@ Hover for the reason. "Check for undercuts" looks again. "Cancel & relist" shows
 
 Bait (a few units listed cheap, so you match them) is skipped when pricing. Turn that off in the settings. All these limits are there too.
 
-Protected bank tabs are never touched. Pick them in the settings, on their own page. A tab named `reserve` is protected from the start.
+Protected bank tabs are never touched. Pick them in the settings, on their own page. A tab named `reserve` is protected from the start. Tabs you can look at but not take from switch off by themselves.
 
 | command | |
 |---|---|
@@ -99,6 +102,7 @@ The game saves the keys as plain text in `WTF\Account\<you>\SavedVariables\Sweat
 |---|---|
 | `Ledger.lua` | the accounting |
 | `Bank.lua` | guild bank, its logs, donors |
+| `Sort.lua` | sorting a bank tab |
 | `Auctions.lua` | posted auctions, mail |
 | `Sell.lua`, `Vendor.lua` | posting, cancelling, vendoring |
 | `Prices.lua` | every price source |

@@ -16,6 +16,7 @@ Prices.lua
 Rating.lua
 Ledger.lua
 Bank.lua
+Sort.lua
 Auctions.lua
 Sell.lua
 Vendor.lua

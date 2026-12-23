@@ -19,6 +19,7 @@ local function Reset()
   SweatyGuildAccountantFeed, SweatyGuildAccountantKeys = nil, nil
   W.bankRefuses, W.shift, W.reserve = false, false, nil
   W.market, W.owned, W.posts, W.buyback, W.popup = {}, {}, {}, {}, nil
+  W.moves, W.lag, W.limit, W.remaining, W.noDeposit, W.cursor, W.currentTab, W.combat, W.locked = 0, nil, nil, nil, nil, nil, nil, nil, nil
   W.takeFromBags, W.warn, W.silent, W.throttled, W.merchantRefuses, W.bidCost, W.rate = nil, nil, nil, nil, nil, nil, nil
   local ns = Load(nil)
   ns.db.settings.undercut = 5
@@ -875,7 +876,7 @@ Test("settings fit other guilds, regions and factions", function()
   Eq(ns.Region(), "kr", "your pick stays") Eq(ns.HouseNumber("faction"), 110) W.OpenPage("Blizzard auction data")
   W.bank, W.reserve = { { id = ORE, qty = 20 } }, { { id = FLASK, qty = 5 } }
   OpenBank() Eq(ns.ScanBank()["30"], nil)
-  ns.ShowTab("ledger") for _, f in ipairs(W.frames) do if f.scripts.OnUpdate then for _ = 1, 30 do f.scripts.OnUpdate(f, 0.1) end end end
+  ns.ShowTab("ledger") for _, f in ipairs(W.frames) do if f.shown and f.scripts.OnUpdate then for _ = 1, 30 do f.scripts.OnUpdate(f, 0.1) end end end
 end)
 
 Test("find my auction house, from the game's rules or your pick", function()
@@ -1325,31 +1326,6 @@ Test("the one reserve tab of older versions stays protected", function()
   Eq(ns.db.settings.reserve, nil) Eq(ns.db.settings.undercut, 5, "a saved undercut stays") Eq(Load(nil).db.settings.undercut, 3)
 end)
 
-Test("tab pills: hide a tab, and Sell leaves it alone", function()
-  W.frames = {} -- forget the windows of earlier tests
-  local ns = Reset()
-  W.bank, W.reserve = { { id = ORE, qty = 20 } }, { { id = FLASK, qty = 5 } }
-  OpenBank()
-  local function Pill(name)
-    for i = #W.frames, 1, -1 do local f = W.frames[i] if f.shown and f.scripts.OnClick and (f.text or ""):find(name, 1, true) then return f end end
-  end
-  assert(Pill("Reserve").text:find("X")) Eq(next(ns.ScanBank(true, true)), nil, "off at first")
-  local function Rows()
-    local t = {}
-    for _, f in ipairs(W.frames) do if f.shown and f.item and f.take then t[#t + 1] = f.item.name .. (f.take.shown and " sell" or " look") f.scripts.OnEnter(f) end end
-    table.sort(t) return table.concat(t, ", ")
-  end
-  table.insert(W.reserve, { id = ORE, qty = 7 }) -- the same item in both tabs stays two rows
-  Pill("Reserve"):Click() W.Advance(1) assert(Pill("Reserve").text:find("ok"))
-  Eq(Rows(), "Copper Ore look, Copper Ore sell, Flask of Tests look")
-  for _, item in pairs(ns.ScanBank(true)) do item.protected = true ns.TakeToSell(item, true) end W.Advance(5) Eq(#ns.Guild().lots, 0)
-  Pill("Reserve"):Click() W.Advance(1) assert(Pill("Reserve").text:find("X")) Eq(Rows(), "Copper Ore sell")
-  assert(Pill("ok|r Tab 1", 1, true)) Pill("Tab 1"):Click() W.Advance(1)
-  assert(Pill("Tab 1").text:find("X")) Eq(ns.ScanBank(false, true)["10"], nil) Eq(ns.ScanBank()["10"].qty, 20)
-  Take(ns, ORE) Eq(#ns.Guild().lots, 0)
-  Pill("Tab 1"):Click() W.Advance(1) Take(ns, ORE) Eq(Lot(ns, 1).hand, 20)
-end)
-
 Test("taking items out by hand is logged, and putting them back too", function()
   local ns = Reset() ns.db.settings.autoTag = false
   local function Rows() local t = {} for _, r in ipairs(ns.db.journal) do t[#t + 1] = r.type .. " " .. r.qty end return table.concat(t, ", ") end
@@ -1387,7 +1363,7 @@ local function FakeDaylight(broken)
   local function With(kind, add) return function(...) local w = Make(kind)(...) add(w, ...) return w end end
   local API = { major = 1, minor = 32, Skin = function() made.Skin = true end, Text = Make("Text"),
     Button = With("Button", function(b) function b.SetOff(off) b:SetEnabled(not off) end end),
-    Close = Make("Close"), Rule = Make("Rule"), MainButton = function(b) made.main = b end,
+    Close = Make("Close"), Rule = Make("Rule"), MainButton = function(b) made.main = made.main or b end,
     Tab = With("Tab", function(b) function b.Pick(on) b.picked = on end end),
     Chip = With("Chip", function(b) function b.SetOn(on) b.on = on end end),
     Switch = With("Switch", function(b) function b.SetOn(on) b.on = on end end),
@@ -1563,6 +1539,308 @@ Test("a changed or old DaylightUI falls back to the game's look", function()
   FakeDaylight().minor = nil DaylightUI.API.minor = 5
   Reset().ShowTab("sell")
   DaylightUI = nil
+end)
+
+-- sorting. a tab as text, one line per row: a letter per kind of item, "." for a free slot
+local HEAL, HEAL2, MANA, PLAN, HERB, HELM = 101, 102, 103, 104, 105, 106
+W.items[HEAL] = { "Healing Potion", 1, 12, 5, 10, 0, 1, 22 } W.items[HEAL2] = { "Greater Healing Potion", 1, 21, 5, 10, 0, 1, 31 }
+W.items[MANA] = { "Mana Potion", 1, 22, 5, 10, 0, 1, 32 } W.items[PLAN] = { "Plans: Copper Helm", 2, 0, 1, 10, 9, 4, 10 }
+W.items[HERB] = { "Peacebloom", 1, 0, 20, 10, 7, 9, 5 } W.items[HELM] = { "Copper Helm", 1, 5, 1, 10, 4, 4, 10, "INVTYPE_HEAD" }
+local LETTER = { [HEAL] = "h", [HEAL2] = "H", [MANA] = "m", [PLAN] = "p", [HERB] = "f", [HELM] = "a", [ORE] = "o" }
+local function Picture(items)
+  local lines = {}
+  for row = 1, 7 do
+    local line = ""
+    for column = 0, 13 do local s = items[column * 7 + row] line = line .. (s and LETTER[s.id] or ".") end
+    lines[row] = line
+  end
+  return table.concat(lines, "\n")
+end
+local function Counts(items)
+  local n = {}
+  for _, s in pairs(items) do n[s.id] = (n[s.id] or 0) + s.qty end
+  return n
+end
+local function SameCounts(before, items)
+  local after = Counts(items)
+  for id, n in pairs(before) do Eq(after[id], n, W.items[id][1]) end
+  for id in pairs(after) do assert(before[id], "made something up") end
+end
+local function SortIt(ns, tab) ns.SortTab(ns.BankTabs()[tab or 1]) end
+local function MessyTab()
+  return { [1] = { id = HERB, qty = 20 }, [2] = { id = MANA, qty = 5 }, [3] = { id = PLAN, qty = 1 }, [9] = { id = HEAL, qty = 2 }, [20] = { id = HEAL2, qty = 5 },
+    [33] = { id = HEAL, qty = 4 }, [50] = { id = HELM, qty = 1 }, [92] = { id = HERB, qty = 3 }, [98] = { id = ORE, qty = 7 } }
+end
+
+Test("sorting gives each kind its own column on the right, and leaves the books alone", function()
+  local ns = Reset() W.bank = MessyTab() local before = Counts(W.bank) OpenBank()
+  local preview = ns.SortPreview(1)
+  SortIt(ns) W.Advance(60)
+  Eq(Picture(W.bank), table.concat({ "..........hpoa", "..........h.f.", "..........H.f.", "..........m...", "..............", "..............", ".............." }, "\n"))
+  Eq(W.bank[71].qty, 5) Eq(W.bank[72].qty, 1, "half stacks are joined") SameCounts(before, W.bank) Eq(W.moves, preview.moves)
+  for slot = 1, 98 do Eq(preview.plan[slot] and preview.plan[slot].key, W.bank[slot] and tostring(W.bank[slot].id), "as the preview said, slot " .. slot) end
+  Eq(ns.Sorting(), nil) assert(W.prints[#W.prints]:find("Tab 1 is sorted")) Eq(ns.SortPreview(1).moves, 0)
+  Eq(#ns.Guild().lots, 0) Eq(#ns.db.journal, 0) Eq(W.cursor, nil)
+  W.bags = { { id = HEAL, qty = 1 } } W.Deposit(1) W.Advance(5) Eq(W.bank[1].id, HEAL, "new things land on the left") Eq(#ns.db.journal, 0)
+end)
+
+Test("any tab can be sorted, however full and mixed up", function()
+  local ns = Reset() OpenBank()
+  math.randomseed(7)
+  local ids = {}
+  for id = 200, 260 do
+    ids[#ids + 1] = id
+    W.items[id] = { "Thing " .. id % 9 .. " of " .. id, 1, 0, ({ 1, 5, 20 })[id % 3 + 1], 1, ({ 0, 2, 4, 7, 7, 9, 15, 3, 1 })[id % 9 + 1], id % 13, id % 60 }
+  end
+  for round = 1, 16 do
+    W.bank, W.moves = {}, 0
+    local kinds, full = math.random(1, #ids), round % 4 == 0 and 1 or math.random()
+    for slot = 1, 98 do
+      local id = ids[math.random(1, kinds)]
+      if math.random() <= full then W.bank[slot] = { id = id, qty = math.random() < 0.5 and W.items[id][4] or math.random(1, W.items[id][4]) } end
+    end
+    local before, stacks = Counts(W.bank), 0
+    for _ in pairs(W.bank) do stacks = stacks + 1 end
+    local moves = ns.SortPreview(1).moves
+    SortIt(ns) W.Advance(200)
+    Eq(ns.Sorting(), nil) SameCounts(before, W.bank) Eq(ns.SortPreview(1).moves, 0, "round " .. round) assert(W.moves <= moves + 3, W.moves .. " moves instead of " .. moves) assert(moves <= 2 * stacks)
+    local left, seen, last = 0, {}, nil
+    for slot = 1, 98 do
+      local s = W.bank[slot]
+      if s and s.qty < W.items[s.id][4] then Eq(seen[s.id], nil, "one half stack each") seen[s.id] = true end
+      left = left + (s and 1 or 0)
+      if slot == 14 and left > 0 then last = true end
+    end
+    if last then assert(left > 84, "two free columns on the left if they fit") end
+  end
+  Eq(#ns.db.journal, 0)
+end)
+
+Test("too many kinds for the columns: related ones share", function()
+  local ns = Reset() OpenBank() W.bank = {}
+  -- all 14 kinds, one of each
+  for i, kind in ipairs({ { 0, 1 }, { 0, 2 }, { 0, 4 }, { 0, 5 }, { 0, 7 }, { 0, 6 }, { 0, 0 }, { 9, 1 }, { 7, 9 }, { 2, 1 }, { 4, 1 }, { 1, 0 }, { 15, 0 }, { 12, 0 } }) do
+    W.items[300 + i] = { "Kind " .. i, 1, 0, 1, 1, kind[1], kind[2] } W.bank[i] = { id = 300 + i, qty = 1 }
+  end
+  local p = ns.SortPreview(1) Eq(#p.legend, 14) Eq(p.legend[1].name, "Potions") Eq(p.legend[8].name, "Recipes") Eq(p.legend[14].name, "Quest, raid and keys")
+  local columns, recipe = {}, nil
+  for slot, item in pairs(p.plan) do local c = math.ceil(slot / 7) columns[c] = (columns[c] or 0) + 1 if item.group == "Recipes" then recipe = c end end
+  Eq(columns[1], nil) Eq(columns[2], nil) assert(columns[3] and columns[14]) Eq(columns[recipe], 1, "recipes keep their own")
+end)
+
+Test("protected tabs, and ones your rank can't use, are not sorted", function()
+  local ns = Reset() W.bank, W.reserve = {}, MessyTab() OpenBank()
+  SortIt(ns, 2) W.Advance(20) Eq(W.moves, 0) assert(W.prints[#W.prints]:find("Protected"))
+  W.reserve, W.bank, W.noDeposit = nil, MessyTab(), true SortIt(ns) Eq(ns.Sorting(), nil) assert(W.prints[#W.prints]:find("rank"))
+  W.noDeposit, W.remaining = nil, 0 SortIt(ns) Eq(ns.Sorting(), nil) W.remaining = nil
+  CloseBank() SortIt(ns) Eq(ns.Sorting(), nil) Eq(W.moves, 0)
+end)
+
+Test("sorting one tab leaves the others alone", function()
+  local ns = Reset() W.bank, W.reserve = MessyTab(), MessyTab() OpenBank() ns.ProtectTab(2, false)
+  local before = Picture(W.reserve) SortIt(ns) W.Advance(60) Eq(Picture(W.reserve), before)
+  before = Picture(W.bank) SortIt(ns, 2) W.Advance(60) Eq(Picture(W.reserve), before) Eq(Picture(W.bank), before)
+end)
+
+Test("what you take out while it sorts still goes to To sell", function()
+  local ns = Reset() W.bank = MessyTab() OpenBank() SortIt(ns) W.Advance(1)
+  ns.TakeToSell({ key = tostring(HELM), link = W.Link(HELM) }) Eq(W.bags[1], nil, "Sell waits its turn")
+  local slot for s, item in pairs(W.bank) do if item.id == HELM and not item.locked then slot = s end end
+  AutoStoreGuildBankItem(1, slot) W.Advance(60)
+  Eq(ns.Sorting(), nil) Eq(#ns.Guild().lots, 1) Eq(ns.InHand(tostring(HELM)), 1) Eq(ns.SortPreview(1).moves, 0)
+  Eq(#ns.db.journal, 1)
+end)
+
+Test("somebody else can use the tab while it sorts", function()
+  local ns = Reset() W.bank = MessyTab() OpenBank() SortIt(ns) W.Advance(1)
+  for slot = 1, 98 do if not W.bank[slot] then W.bank[slot] = { id = MANA, qty = 3 } break end end
+  W.Advance(1) for slot = 1, 98 do local s = W.bank[slot] if s and s.id == HERB and not s.locked then W.bank[slot] = nil break end end
+  W.Advance(60) Eq(ns.Sorting(), nil) Eq(ns.SortPreview(1).moves, 0) Eq(#ns.db.journal, 0) Eq(#ns.Guild().lots, 0)
+end)
+
+Test("sorting stops when the bank closes, or when you say so", function()
+  local ns = Reset() W.bank = MessyTab() local before = Counts(W.bank) OpenBank() SortIt(ns) W.Advance(1) CloseBank()
+  Eq(ns.Sorting(), nil) local moves = W.moves W.Advance(20) Eq(W.moves, moves) SameCounts(before, W.bank)
+  OpenBank() SortIt(ns) W.Advance(1) ns.StopSort("x") moves = W.moves W.Advance(20) Eq(W.moves, moves) Eq(#ns.db.journal, 0)
+  SortIt(ns) W.Advance(1) ns.ProtectTab(1, true) Eq(ns.Sorting(), nil) ns.ProtectTab(1, false)
+  SortIt(ns) W.Advance(60) Eq(ns.SortPreview(1).moves, 0)
+end)
+
+Test("a slow bank gets time, a stuck one doesn't get asked forever", function()
+  local ns = Reset() W.bank = MessyTab() OpenBank() W.lag = 2.5 SortIt(ns) W.Advance(120) Eq(ns.SortPreview(1).moves, 0)
+  W.bank, W.lag, W.bankRefuses = MessyTab(), nil, true SortIt(ns) W.Advance(120)
+  Eq(ns.Sorting(), nil) assert(W.prints[#W.prints]:find("isn't answering"))
+end)
+
+Test("stacks that refuse to join don't hold up the rest", function()
+  local ns = Reset() W.bank = MessyTab() W.bank[9].sticky, W.bank[33].sticky = true, true OpenBank() SortIt(ns) W.Advance(120)
+  Eq(ns.Sorting(), nil) assert(W.prints[#W.prints]:find("is sorted")) Eq(W.bank[71].id, HEAL) Eq(W.bank[72].id, HEAL) Eq(W.bank[73].id, HEAL2)
+end)
+
+Test("the bank limits how fast you can move things: it offers the item again until the bank takes it", function()
+  for _, limit in ipairs({ { burst = 4, seconds = 1 }, { burst = 1, seconds = 1.25 }, { burst = 3, seconds = 0.4 }, { burst = 3, seconds = 1, swallow = true },
+    { burst = 9, seconds = 0.4, late = true }, { burst = 3, seconds = 1, unlock = 0.4 } }) do
+    local ns = Reset() W.bank = {} for i = 1, 40 do W.bank[i] = { id = ({ HEAL, PLAN, HERB, HELM, ORE, MANA })[i % 6 + 1], qty = 1 } end
+    for _, id in ipairs({ 701, 702, 703 }) do W.items[id] = { "Plans: " .. id, 2, 0, 1, 10, 9, 4, id } W.bank[id - 640] = { id = id, qty = 1 } end
+    local before = Counts(W.bank) OpenBank() local moves = ns.SortPreview(1).moves W.limit = limit
+    local start = W.now SortIt(ns) while ns.Sorting() and W.now - start < 300 do W.Advance(0.1) end
+    Eq(ns.SortPreview(1).moves, 0, "sorted") SameCounts(before, W.bank) Eq(W.cursor, nil) assert(W.prints[#W.prints]:find("is sorted"))
+    local best = math.max(0, W.moves - limit.burst) * limit.seconds
+    assert(W.moves <= moves + 3) assert(W.now - start < (limit.late and W.moves or best) * 1.25 + 2, ("%.0fs, the bank allows %.0fs"):format(W.now - start, best))
+  end
+end)
+
+Test("nothing ever gets deleted: we never ask for it, and sorting never leaves an item on the cursor", function()
+  local toc = io.open(ADDON_DIR .. "/SweatyGuildAccountant.toc"):read("*a") local files = 0
+  for name in toc:gmatch("[%w_\\]+%.lua") do
+    files = files + 1 local code = io.open(ADDON_DIR .. "/" .. name:gsub("\\", "/")):read("*a")
+    for _, bad in ipairs({ "DeleteCursorItem", "DELETE_ITEM", "DELETE_GOOD", "DeleteItem", "DestroyItem" }) do assert(not code:find(bad), name .. " has " .. bad) end
+  end
+  assert(files > 5)
+  -- every way it can end: refused, too fast, closed, combat, stopped by hand
+  local function Ends(set, stop)
+    local ns = Reset() W.bank = MessyTab() local before = Counts(W.bank) OpenBank() set() SortIt(ns)
+    for i = 1, 400 do W.Advance(0.1) Eq(W.cursor, nil) if i == 15 and stop then stop(ns) end end
+    W.combat = nil Eq(ns.Sorting(), nil) SameCounts(before, W.bank)
+  end
+  Ends(function() W.bankRefuses = true end) W.bankRefuses = nil
+  Ends(function() W.limit = { burst = 2, seconds = 1 } end) Ends(function() W.limit = { burst = 2, seconds = 1 } end, CloseBank)
+  Ends(function() W.limit = { burst = 2, seconds = 1 } end, function() W.combat = true end) Ends(function() end, function(ns) ns.StopSort("x") end)
+end)
+
+Test("sorting shows the tab in the bank's own window, stops in combat and tells you on the page", function()
+  local ns = Reset() W.bank, W.reserve = MessyTab(), MessyTab() OpenBank() ns.ProtectTab(2, false)
+  SortIt(ns, 2) Eq(W.currentTab, 2) W.Advance(1) W.combat = true W.Advance(1) W.combat = nil Eq(ns.Sorting(), nil) Eq(W.cursor, nil)
+  Eq(ns.SortNote(2, false), "Can't sort in combat.") Eq(ns.SortNote(1, false), nil) Eq(ns.SortNote(2, true), nil)
+  W.texts, W.frames = {}, {} ns.RedrawWindow() ns.ShowTab("sort") local seen for _, t in ipairs(W.texts) do if type(t.text) == "string" and t.text:find("move.*%. Can't sort in combat") then seen = true end end assert(seen, "the page says why")
+  SortIt(ns, 2) Eq(ns.SortNote(2, false), nil) W.Advance(60) Eq(ns.SortPreview(2).moves, 0)
+end)
+
+Test("groups go where you drag them, and stay there", function()
+  local ns = Reset() W.bank = MessyTab() OpenBank() W.frames = {} ns.RedrawWindow() ns.ShowTab("sort")
+  local function Legend() local names = {} for i, g in ipairs(ns.SortPreview(1).legend) do names[i] = g.name end return table.concat(names, ", ") end
+  local function Drag(from, to)
+    local function Find(name) for _, f in ipairs(W.frames) do if f.scripts.OnDragStart and f.item and f.item.group == name and f.shown then return f end end end
+    local a, b = Find(from), to and Find(to)
+    if b then b.IsMouseOver = function() return true end end
+    a.scripts.OnDragStart(a) a.scripts.OnDragStop(a) if b then b.IsMouseOver = nil end W.Advance(1)
+  end
+  local default = "Potions, Recipes, Trade goods, Armor" Eq(Legend(), default)
+  Drag("Armor", "Potions") Eq(Legend(), "Armor, Potions, Recipes, Trade goods") Drag("Potions", "Trade goods") Eq(Legend(), "Armor, Recipes, Trade goods, Potions")
+  Drag("Recipes") Eq(Legend(), "Armor, Recipes, Trade goods, Potions", "dropped on nothing")
+  Eq(ns.SortPreview(1).plan[71].group, "Armor", "the preview follows")
+  SortIt(ns) W.Advance(1) Drag("Recipes", "Armor") W.Advance(60) Eq(Picture(W.bank):sub(1, 14), "..........apoh", "not while it sorts")
+  local saved = ns.db CloseBank() saved.settings.sortOrder[1] = "Gone" ns = Load(saved) OpenBank()
+  Eq(Legend(), "Recipes, Trade goods, Potions, Armor", "one it lost goes last") ns.ResetGroups() Eq(Legend(), default) Eq(saved.settings.sortOrder, nil)
+end)
+
+Test("trade goods stay together, quest and raid stuff gets its own spot", function()
+  local ns = Reset() W.bank = {} local CORE, KEY, COIN, JUNK = 17011, 602, 603, 604
+  W.items[600] = { "Heavy Leather", 1, 0, 20, 10, 7, 6 } W.items[601] = { "Silk Cloth", 1, 0, 20, 10, 7, 5 } W.items[605] = { "Citrine", 2, 0, 20, 10, 3, 0 }
+  W.items[CORE] = { "Lava Core", 3, 0, 10, 1, 7, 0 } W.items[KEY] = { "Dull Iron Key", 1, 0, 1, 0, 13, 0 } W.items[COIN] = { "Zulian Coin", 2, 0, 20, 0, 12, 0 }
+  W.items[JUNK] = { "Odd Feather", 1, 0, 20, 0, 15, 0, 1, "", 4 }
+  for i, id in ipairs({ 600, CORE, 601, KEY, HERB, COIN, ORE, JUNK, 605 }) do W.bank[i * 5] = { id = id, qty = 1 } end
+  OpenBank() W.frames = {} ns.RedrawWindow() ns.ShowTab("sort")
+  local function Groups() local n = {} for i, g in ipairs(ns.SortPreview(1).legend) do n[i] = g.name .. " " .. g.stacks end return table.concat(n, ", ") end
+  local function Click(id, button) for _, f in ipairs(W.frames) do if f.item and f.item.key == tostring(id) then f.scripts.OnClick(f, button) return end end error("not on the page") end
+  Eq(Groups(), "Trade goods 5, Quest, raid and keys 4") Eq(ns.SortPreview(1).plan[92].key, tostring(CORE))
+  Click(600, "RightButton") Eq(Groups(), "Trade goods 4, Quest, raid and keys 5") ns.Refresh()
+  Click(CORE, "RightButton") Eq(Groups(), "Trade goods 5, Quest, raid and keys 4") ns.Refresh() Click(COIN, "RightButton")
+  Eq(Groups(), "Trade goods 5, Everything else 1, Quest, raid and keys 3") Eq(ns.db.settings.special[CORE], false) ns.Refresh()
+  Click(600, "RightButton") Eq(ns.db.settings.special[600], nil, "back to normal") Eq(Groups(), "Trade goods 6, Everything else 1, Quest, raid and keys 2")
+  local saved = ns.db ns = Load(saved) OpenBank() Eq(Groups(), "Trade goods 6, Everything else 1, Quest, raid and keys 2", "it remembers")
+  SortIt(ns) W.Advance(1) ns.ToggleSpecial(W.Link(CORE)) Eq(ns.db.settings.special[CORE], false, "not while it sorts") W.Advance(60) Eq(ns.SortPreview(1).moves, 0)
+end)
+
+Test("inside a group it goes by rarity, value or type", function()
+  local ns = Reset() W.bank = {}
+  for i, t in ipairs({ { "Greater Healing Potion", 1, 40, 31 }, { "Healing Potion", 1, 10, 22 }, { "Mana Potion", 3, 20, 32 }, { "Rage Potion", 2, 90, 12 } }) do
+    W.items[400 + i] = { t[1], t[2], 0, 5, t[3], 0, 1, t[4] } W.bank[i * 9] = { id = 400 + i, qty = 5 }
+  end
+  OpenBank() ns.ShowTab("sort")
+  local function Ids() local p, ids = ns.SortPreview(1), {} for i = 1, 4 do ids[i] = p.plan[91 + i].key:sub(3) end return table.concat(ids) end
+  Eq(ns.db.settings.sortBy, "Rarity") Eq(Ids(), "3421", "rarest first, then what it does, then its level")
+  ns.SetSortBy("Value") Eq(Ids(), "4132") ns.SetSortBy("Type") Eq(Ids(), "2134")
+  Auctionator.API.v1.GetAuctionPriceByItemLink = function(_, link) return link:find("item:402") and 500 or nil end ns.SetSortBy("Value")
+  Eq(Ids():sub(1, 1), "2", "the auction house pays more") Auctionator.API.v1.GetAuctionPriceByItemLink = function() end
+  SortIt(ns) ns.SetSortBy("Type") Eq(ns.db.settings.sortBy, "Value", "not while it sorts") W.Advance(60) Eq(ns.SortPreview(1).moves, 0)
+end)
+
+Test("the Sort bank page shows the tab before and after", function()
+  local function Words(f) return type(f.text) == "table" and f.text.text or f.text end -- DaylightUI's buttons keep theirs a level deeper
+  local function Shows(text)
+    for _, list in ipairs({ W.texts, W.frames }) do
+      for _, t in ipairs(list) do if type(Words(t)) == "string" and Words(t):find(text, 1, true) then return end end
+    end
+    error("nothing says " .. text, 2)
+  end
+  for _, daylight in ipairs({ false, true }) do
+    if daylight then FakeDaylight() end
+    local ns = Reset() W.bank, W.reserve = MessyTab(), { { id = FLASK, qty = 5 } } W.texts, W.frames = {}, {} ns.ShowTab("sort") Shows("Open the guild bank")
+    OpenBank() ns.ShowTab("sort") local moves = ns.SortPreview(1).moves Shows(moves .. " moves.") Shows("Recipes 1")
+    local go, reserve for _, f in ipairs(W.frames) do
+      if Words(f) == "Sort this tab" then go = f elseif Words(f) == "Reserve" and f.scripts.OnClick then reserve = f end
+      if f.scripts.OnEnter then f.scripts.OnEnter(f) end
+    end
+    reserve:Click() Shows("never touched") Eq(go.enabled, false)
+    for _, f in ipairs(W.frames) do if Words(f) == "Tab 1" and f.shown and f.scripts.OnClick then f.enabled = nil f:Click() end end
+    go:Click() W.Advance(1) Shows("Sorting,") W.Advance(60) Shows("Tab 1 is sorted. " .. moves .. " moves in ") Eq(go.enabled, false)
+    CloseBank() ns = Load(ns.db) W.texts, W.frames = {}, {} OpenBank() ns.ShowTab("sort") Shows("Already sorted.")
+    W.items[HERB].loading = true ns.Refresh() Shows("Loading") W.items[HERB].loading = nil
+    CloseBank() DaylightUI = nil
+  end
+end)
+
+Test("tab switches: hide a tab, and Sell leaves it alone", function()
+  for _, daylight in ipairs({ false, true }) do
+    if daylight then FakeDaylight() end
+    W.frames = {} -- forget the windows of earlier tests
+    local ns = Reset()
+    W.bank, W.reserve = { { id = ORE, qty = 20 } }, { { id = FLASK, qty = 5 } }
+    OpenBank()
+    local function Box(name) for _, f in ipairs(W.frames) do if f.shown and f.tab and f.tab.name == name then f.scripts.OnEnter(f) return f end end error("no switch for " .. name) end
+    local function On(name) local b = Box(name) if daylight then return b.on end return b.checked end
+    local function Rows()
+      local t = {}
+      for _, f in ipairs(W.frames) do if f.shown and f.item and f.take then t[#t + 1] = f.item.name .. (f.take.shown and " sell" or " look") f.scripts.OnEnter(f) end end
+      table.sort(t) return table.concat(t, ", ")
+    end
+    Eq(On("Reserve"), false) assert(Box("Reserve").name.text) Eq(next(ns.ScanBank(true, true)), nil, "off at first")
+    table.insert(W.reserve, { id = ORE, qty = 7 }) -- the same item in both tabs stays two rows
+    Box("Reserve"):Click() W.Advance(1) Eq(On("Reserve"), true)
+    Eq(Rows(), "Copper Ore look, Copper Ore sell, Flask of Tests look")
+    for _, item in pairs(ns.ScanBank(true)) do item.protected = true ns.TakeToSell(item, true) end W.Advance(5) Eq(#ns.Guild().lots, 0)
+    Box("Reserve"):Click() W.Advance(1) Eq(On("Reserve"), false) Eq(Rows(), "Copper Ore sell")
+    Eq(On("Tab 1"), true) Box("Tab 1"):Click() W.Advance(1)
+    Eq(On("Tab 1"), false) Eq(ns.ScanBank(false, true)["10"], nil) Eq(ns.ScanBank()["10"].qty, 20)
+    Take(ns, ORE) Eq(#ns.Guild().lots, 0)
+    Box("Tab 1"):Click() W.Advance(1) Take(ns, ORE) Eq(Lot(ns, 1).hand, 20)
+    -- the row says what it's for, and is gone away from the bank
+    local says = {} GameTooltip.AddLine = function(_, t) says[#says + 1] = t end
+    for _, f in ipairs(W.frames) do if f.shown and f.scripts.OnEnter and not f.tab and not f.item then f.scripts.OnEnter(f) end end GameTooltip.AddLine = nil
+    assert(table.concat(says, " "):find("Bank tabs On: its items are in the list.", 1, true)) CloseBank() W.Advance(1)
+    for _, f in ipairs(W.frames) do if f.tab then Eq(f.shown, false) end end
+    DaylightUI = nil
+  end
+end)
+
+Test("a tab that's locked for your rank is off by itself, and back on once it isn't", function()
+  W.frames, W.texts = {}, {}
+  local ns = Reset() W.bank, W.reserve = { { id = SWORD, qty = 1 } }, MessyTab() OpenBank() ns.ProtectTab(2, false) W.Advance(1)
+  local function Box(tab) for _, f in ipairs(W.frames) do if f.shown and f.tab and f.tab.tab == tab then f.scripts.OnEnter(f) return f end end end
+  local item = ns.ScanBank(false, true)["20"] Eq(Box(1).checked, true)
+  W.locked = { [1] = true } W.Fire("GUILD_ROSTER_UPDATE") W.Advance(1)
+  Eq(Box(1).checked, false) Eq(Box(1).enabled, false) assert(Box(1).name.text:find("^|cff9d9d9d|T.*LOCK.*Tab 1")) Eq(Box(2).checked, true) Eq(Box(2).enabled, true)
+  ns.ToggleTab(1) Eq(ns.BankTabs()[1].shown, false, "stays off") Eq(ns.ScanBank(false, true)["20"], nil)
+  ns.TakeToSell(item, true) W.Advance(5) Eq(W.bank[1].id, SWORD) Eq(#ns.Guild().lots, 0) Eq(#ns.db.journal, 0)
+  -- sorting skips it
+  ns.ShowTab("sort") SortIt(ns, 1) Eq(ns.Sorting(), nil) assert(W.prints[#W.prints]:find("rank"))
+  local go for _, f in ipairs(W.frames) do if f.text == "Sort this tab" then go = f end if type(f.text) == "string" and f.text:find("ff808080Tab 1", 1, true) and f.shown then f:Click() f.scripts.OnEnter(f) end end
+  go:Click() Eq(ns.Sorting().tab, 2, "the first one you can sort") W.Advance(60) Eq(ns.SortPreview(2).moves, 0) Eq(W.bank[1].id, SWORD)
+  W.locked[2] = true ns.Refresh() Eq(go.enabled, false) local says for _, t in ipairs(W.texts) do says = says or t.text == "Every tab is locked for your rank." end Eq(says, true)
+  -- and back
+  W.locked = nil ns.ShowTab("bank") W.Fire("GUILD_ROSTER_UPDATE") W.Advance(1) Eq(Box(1).checked, true) Eq(Box(1).enabled, true)
+  Take(ns, SWORD) Eq(Lot(ns, 1).hand, 1)
 end)
 
 for _, t in ipairs(tests) do

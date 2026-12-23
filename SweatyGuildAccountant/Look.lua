@@ -82,19 +82,6 @@ function Look.Pick(b, on)
   if D and b.Pick then b.Pick(on, true) elseif D and b.SetOn then b.SetOn(on) else b:SetEnabled(not on) end
 end
 
--- a small rounded label to click, as wide as its text
-function Look.Pill(parent, text)
-  local b
-  if D then
-    b = D.Chip(parent, text)
-    b.FitWidth()
-  else
-    b = Look.Button(parent, text, 60, nil, 18)
-    b:SetWidth((b:GetTextWidth() or 40) + 20)
-  end
-  return b
-end
-
 -- an on/off box. onToggle(on) runs on a click; Look.SetChecked fills it
 function Look.Check(parent, onToggle)
   local c
@@ -219,6 +206,12 @@ function Look.Scroll(parent)
   local scroll = CreateFrame("ScrollFrame", nil, parent)
   local bar = D.Scroll(scroll)
   return scroll, function() bar.Update() end
+end
+
+-- "ff8000" -> 1, 0.5, 0
+function Look.RGB(hex)
+  local n = tonumber(hex, 16)
+  return math.floor(n / 65536) / 255, math.floor(n / 256) % 256 / 255, n % 256 / 255
 end
 
 function Look.RowHighlight(row)

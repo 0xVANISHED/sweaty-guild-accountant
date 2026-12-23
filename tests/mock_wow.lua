@@ -6,7 +6,7 @@ date = function(f, t) return os.date(f, t or W.now) end
 wipe = function(t) for k in pairs(t) do t[k] = nil end return t end
 tinsert = table.insert
 print = function(s) table.insert(W.prints, s) end
-Enum = { ItemClass = { Consumable = 0, Container = 1, Weapon = 2, Gem = 3, Armor = 4, Reagent = 5, Tradegoods = 7, ItemEnhancement = 8, Recipe = 9 },
+Enum = { ItemClass = { Consumable = 0, Container = 1, Weapon = 2, Gem = 3, Armor = 4, Reagent = 5, Projectile = 6, Tradegoods = 7, ItemEnhancement = 8, Recipe = 9, Quiver = 11, Questitem = 12, Key = 13 },
   PlayerInteractionType = { GuildBanker = 10, Auctioneer = 21 },
   ItemCommodityStatus = { Unknown = 0, Item = 1, Commodity = 2 }, AuctionStatus = { Active = 0, Sold = 1 },
   AuctionHouseSortOrder = { Price = 0, Buyout = 4 }, AuctionHouseNotification = { AuctionSold = 4, AuctionExpired = 5 } }
@@ -82,6 +82,7 @@ function W.Advance(seconds)
     local t = table.remove(W.timers, best)
     W.now = math.max(W.now, t.at)
     t.f()
+    assert(not W.cursor or not W.cursor.tab, "left a guild bank item on the cursor")
   end
   W.now = stop
 end
@@ -100,17 +101,18 @@ GetGuildRosterInfo = function(i) local r = W.roster[i] return r[1], "", 1, r[2],
 GetPlayerInfoByGUID = function() end
 C_GuildInfo = { GuildRoster = function() end }
 
--- items: W.items[id] = { name, quality, minLevel, stack, vendor, class, sub }
+-- items: W.items[id] = { name, quality, minLevel, stack, vendor, class, sub, itemLevel, slot, bind }
 W.items = {}
 function W.Link(id) return ("|cnIQ1:|Hitem:%d::::::::38:1485:::::::::|h[%s]|h|r"):format(id, W.items[id][1]) end
 local function Item(link) return W.items[tonumber(link) or tonumber(tostring(link):match("item:(%d+)"))] end
 C_Item = {
   GetItemInfo = function(link)
     local i = Item(link)
-    if not i then return end
+    if not i or i.loading then return end
     if type(link) == "string" then link = link:gsub("%[%]", "[" .. i[1] .. "]") end
-    return i[1], link, i[2], 1, i[3], "", "", i[4], "", 134400, i[5], i[6], i[7], 2, 0, nil, i[6] == 7
+    return i[1], link, i[2], i[8] or 1, i[3], "", "", i[4], i[9] or "", 134400, i[5], i[6], i[7], i[10] or 2, 0, nil, i[6] == 7
   end,
+  GetItemQualityColor = function(q) return q / 5, 1, 1, "ffffffff" end,
   DoesItemExist = function(l) return W.bags[l.slot] ~= nil end,
   GetItemLink = function(l) return W.Link(W.bags[l.slot].id) end,
   GetItemID = function(l) return W.bags[l.slot].id end,
@@ -137,8 +139,15 @@ function W.SellSlot(slot, n)
     W.Fire("BAG_UPDATE_DELAYED")
   end)
 end
-CursorHasItem = function() return W.cursor ~= nil end
-ClearCursor = function() W.cursor = nil end
+CursorHasItem = function() return W.cursor ~= nil and not W.cursor.tab end -- blind to guild bank items, like the real one
+GetCursorInfo = function() if W.cursor then return "item" end end
+ClearCursor = function()
+  local c = W.cursor
+  W.cursor = nil
+  if not c or not c.item or c.taken then return end
+  if W.limit and W.limit.unlock then C_Timer.After(W.limit.unlock, function() c.item.locked = nil end) else c.item.locked = nil end
+end
+DeleteCursorItem = function() error("the addon never deletes anything") end
 SellCursorItem = function() W.SellSlot(W.cursor.slot, W.cursor.qty) W.cursor = nil end
 GetBuybackItemLink = function(i) return W.buyback[i] and W.Link(W.buyback[i].id) end
 GetBuybackItemInfo = function(i) return "x", 1, 1, W.buyback[i].qty end
@@ -226,12 +235,12 @@ function W.OpenPage(name) local page = W.settings.pages[name] page:Show() page.O
 MAX_GUILDBANK_TABS = 8
 GetNumGuildBankTabs = function() return W.reserve and 2 or 1 end
 local function TabItems(tab) return tab == 2 and W.reserve or W.bank end
-GetCurrentGuildBankTab = function() return 1 end
-GetGuildBankTabInfo = function(tab) return tab == 2 and "Reserve" or "Tab 1", 1, true, true, 10, W.remaining or -1 end
+GetCurrentGuildBankTab = function() return W.currentTab or 1 end
+GetGuildBankTabInfo = function(tab) return tab == 2 and "Reserve" or "Tab 1", 1, true, not W.noDeposit and not (W.locked and W.locked[tab]), W.locked and W.locked[tab] and 0 or 10, W.remaining or -1 end
 QueryGuildBankTab = function() end
 QueryGuildBankLog = function() end
 GetGuildBankItemLink = function(tab, slot) local s = TabItems(tab)[slot] return s and W.Link(s.id) end
-GetGuildBankItemInfo = function(tab, slot) local s = TabItems(tab)[slot] if s then return 134400, s.qty, false, false, 1 end end
+GetGuildBankItemInfo = function(tab, slot) local s = TabItems(tab)[slot] if s then return 134400, s.qty, s.locked or false, false, 1 end end
 W.log = {}
 W.moneyLog = {}
 GetNumGuildBankMoneyTransactions = function() return #W.moneyLog end
@@ -247,6 +256,52 @@ AutoStoreGuildBankItem = function(tab, slot)
   W.Fire("BAG_UPDATE_DELAYED")
   C_Timer.After(0.5, function() W.Fire("GUILDBANKBAGSLOTS_CHANGED") end) -- the bank reports later than the bags
 end
+-- moving things around inside the bank. what's on the cursor is locked, and so are both slots until the move lands.
+-- W.limit = { burst, seconds, swallow }: past that many the bank wants a pause for each, and until then
+-- the item stays on the cursor (or it takes the item and does nothing, with swallow).
+-- late: it still looks like it's on the cursor after the bank took it. unlock: seconds until a slot is free again after a no
+W.moves = 0
+local function TooMany()
+  local l = W.limit
+  if not l then return false end
+  l.left = math.min(l.burst, (l.left or l.burst) + (W.now - (l.t or W.now)) / l.seconds)
+  l.t = W.now
+  if l.left < 1 then return true end
+  l.left = l.left - 1
+  return false
+end
+SetCurrentGuildBankTab = function(tab) W.currentTab = tab end
+PickupGuildBankItem = function(tab, slot, n)
+  local items, c = TabItems(tab), W.cursor
+  if not c then
+    local item = items[slot]
+    if item and not item.locked then
+      item.locked = true
+      W.cursor = { tab = tab, slot = slot, qty = n or item.qty, item = item }
+    end
+    return
+  end
+  local a, b = items[c.slot], items[slot]
+  assert(c.tab == tab and a) if b and b.locked or W.bankRefuses or c.taken then return end
+  local late = TooMany() if late and not W.limit.swallow then return end
+  if W.limit and W.limit.late then c.taken = true else W.cursor = nil end
+  if late or a.sticky and b and b.id == a.id then a.locked = nil return end
+  if b then b.locked = true end
+  W.moves = W.moves + 1
+  C_Timer.After(W.lag or 0.3, function()
+    a.locked = nil if b then b.locked = nil end
+    if b and b.id == a.id then
+      assert(b.qty + c.qty <= W.items[a.id][4], "too many for one stack")
+      b.qty, a.qty = b.qty + c.qty, a.qty - c.qty
+      if a.qty == 0 then items[c.slot] = nil end
+    else
+      assert(c.qty == a.qty, "half a stack can't swap")
+      assert(not items[slot] or items[slot] == b) items[c.slot], items[slot] = b, a
+    end
+    W.Fire("GUILDBANKBAGSLOTS_CHANGED")
+  end)
+end
+SplitGuildBankItem = function(tab, slot, n) assert(n > 0 and n < TabItems(tab)[slot].qty) PickupGuildBankItem(tab, slot, n) end
 function W.Deposit(slot)
   W.bank[Free(W.bank)] = W.bags[slot]
   W.bags[slot] = nil

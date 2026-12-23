@@ -20,6 +20,9 @@ local defaults = {
     reportDonors = false, -- list donors and what their items made in the report
     minimap = { hide = false }, -- the minimap button, and minimapPos once you drag it
     daylight = true,     -- match DaylightUI when it's installed
+    sortBy = "Rarity",   -- the order inside a group on the Sort bank page, see ns.SORT_BY
+    special = {},        -- [itemID] = true or false, what you put in or took out of the quest and raid stuff
+    -- sortOrder = the groups on the Sort bank page, once you move one
   },
 }
 
