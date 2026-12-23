@@ -1,0 +1,14 @@
+package-as: SweatyGuildAccountant
+
+# the addon folders sit next to each other in the repo, and end up that way in the zip
+move-folders:
+  SweatyGuildAccountant/SweatyGuildAccountant: SweatyGuildAccountant
+  SweatyGuildAccountant/SweatyGuildAccountant_Data: SweatyGuildAccountant_Data
+
+ignore:
+  - docs
+  - tests
+  - README.md
+
+required-dependencies:
+  - auctionator

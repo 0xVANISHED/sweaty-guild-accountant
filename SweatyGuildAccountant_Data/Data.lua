@@ -1,0 +1,1 @@
+-- the helper writes the auction data here

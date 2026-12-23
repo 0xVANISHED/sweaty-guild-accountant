@@ -1,0 +1,33 @@
+# run this by hand (actions > curseforge > run workflow) to send a released tag to curseforge.
+# needs the secret CF_API_KEY and the variable CF_PROJECT_ID
+name: curseforge
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: the tag to upload, like v0.9.0
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  upload:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0
+      - name: just the addon, without the windows helper and the gif
+        run: sh .github/curseforge.sh
+      - uses: BigWigsMods/packager@v2
+        with:
+          pandoc: false
+          args: -p ${{ vars.CF_PROJECT_ID }}
+        env:
+          CF_API_KEY: ${{ secrets.CF_API_KEY }}

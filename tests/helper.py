@@ -1,0 +1,149 @@
+"""runs the Windows helper against a fake Blizzard. you need powershell 7 (pwsh). windows only
+does the scheduling part, so that isn't in here"""
+import base64, email.utils, http.server, json, os, pathlib, shutil, subprocess, sys, tempfile, threading, time, zipfile
+import xml.dom.minidom
+
+tools = pathlib.Path(__file__).parent.parent / "SweatyGuildAccountant_Data" / "Tools"
+pwsh = os.environ.get("PWSH") or shutil.which("pwsh")
+if not pwsh:
+    sys.exit("pwsh not found")
+
+blizzard = {"t": 0, "houses": {}, "asked": []}
+
+
+class Fake(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def answer(self, status, body=b"", **headers):
+        self.send_response(status)
+        for name, value in headers.items():
+            self.send_header(name.replace("_", "-"), value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        good = self.headers["Authorization"] == "Basic " + base64.b64encode(b"id:right").decode()
+        self.answer(200 if good else 401, b'{"access_token":"token"}' if good else b"{}", Content_Type="application/json")
+
+    def do_GET(self):
+        blizzard["asked"].append(self.path)
+        made = email.utils.formatdate(blizzard["t"], usegmt=True)
+        if self.headers.get("If-Modified-Since") == made:
+            return self.answer(304)
+        house = self.path.split("?")[0].split("/auctions/")[1]
+        body = json.dumps({"auctions": blizzard["houses"].get(house, [])}).encode()
+        self.answer(200, body, Last_Modified=made, Content_Type="application/json")
+
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+url = f"http://127.0.0.1:{server.server_port}"
+
+root = pathlib.Path(tempfile.mkdtemp())
+addons, saved = root / "AddOns", root / "WTF" / "Account" / "ME" / "SavedVariables"
+data = addons / "SweatyGuildAccountant_Data"
+spares = [addons / f"SweatyGuildAccountant_Data{i}" for i in range(1, 9)]
+for folder in (data, addons / "SweatyGuildAccountant_Database", saved):
+    folder.mkdir(parents=True)
+for file in ("SweatyGuildAccountant_Data.toc", "Data.lua", "Status.lua"):
+    shutil.copy(tools.parent / file, data)
+
+
+def settings(**keys):
+    lines = "".join(f'["{name}"] = {json.dumps(value)},\n' for name, value in keys.items())
+    (saved / "SweatyGuildAccountant_Data.lua").write_text("\nSweatyGuildAccountantKeys = {\n" + lines + "}\n")
+
+
+def run():
+    r = subprocess.run([pwsh, "-NoProfile", "-File", tools / "auction-data.ps1", "-StateFolder", root / "state", "-DataFolder", data,
+                        "-WtfFolder", root / "WTF", "-TokenUrl", url + "/token", "-ApiUrl", url], capture_output=True, text=True)
+    status = (data / "Status.lua").read_text()
+    for key in ("right", "wrong"):
+        assert key not in r.stdout + r.stderr + status, "a key got printed"
+    return r.stdout + status
+
+
+def expect(text, *parts):
+    for part in parts:
+        assert part in text, f"no {part!r} in:\n{text}"
+
+
+def stack(id, item, qty, price, left="VERY_LONG"):
+    return {"id": id, "item": {"id": item}, "quantity": qty, "unit_price": price, "time_left": left}
+
+
+def gear(id, item, price, bonus=()):
+    return {"id": id, "item": {"id": item, "bonus_lists": list(bonus)}, "quantity": 1, "buyout": price, "time_left": "VERY_LONG"}
+
+
+try:
+    expect(run(), "No keys yet", "start it again")
+    assert all((spare / f"{spare.name}.toc").exists() and (spare / "Data.lua").exists() for spare in spares)
+    settings(clientId="id", secret="right")
+    said = run()
+    expect(said, "Which auction house?")
+    assert "start it again" not in said, "the folders were there already"
+    assert not blizzard["asked"], "asked before it knew the house"
+    settings(clientId="id", secret="wrong", faction=114, neutral=117)
+    expect(run(), "didn't accept the keys")
+    print("ok    says what's missing")
+
+    settings(clientId="id", secret="right", faction=114, neutral=117)
+    now = int(time.time()) - 7200
+    blizzard["t"] = now
+    blizzard["houses"] = {"114/commodities": [stack(1, 10, 20, 100), stack(2, 10, 5, 90), stack(3, 10, 7, 200), stack(4, 10, 3, 80, "SHORT")],
+                          "114": [gear(5, 20, 9000, (7, 3)), gear(6, 21, 50)], "117": [gear(9, 20, 30000, (7, 3))]}
+    run()
+    expect((data / "Data.lua").read_text(), f"t = {now}", '["10"]="80,35,0,0"', '["20+3+7"]="9000,1,0,0"', '["20+3+7"]="30000,1,0,0"')
+    assert all("/114" in path or "/117" in path for path in blizzard["asked"]), blizzard["asked"]
+    assert all("namespace=dynamic-forever-us" in path for path in blizzard["asked"]), blizzard["asked"]
+    print("ok    writes the lowest price and how many are listed, for your houses")
+
+    # an hour later: 8 bought from a stack, the 5 cheap ones and the sword gone. the 7 dear
+    # ones were cancelled, and the short one just ran out
+    blizzard["t"] = now + 3600
+    blizzard["houses"] = {"114/commodities": [stack(1, 10, 12, 100)], "114": [gear(6, 21, 50)], "117": [gear(9, 20, 30000, (7, 3))]}
+    run()
+    text = (data / "Data.lua").read_text()
+    expect(text, '["10"]="100,12,13,60"', '["20+3+7"]="0,0,1,60"')
+    print("ok    counts what sold, not what was cancelled or ran out")
+
+    assert all((spare / "Data.lua").read_text() == text for spare in spares)
+    toc = (spares[7] / "SweatyGuildAccountant_Data8.toc").read_text()
+    expect(toc, "Interface: 16001", "auction data 8\n", "LoadOnDemand: 1\n## Dependencies: SweatyGuildAccountant\n", "\nData.lua\nStatus.lua")
+    assert "SavedVariables" not in toc, "the keys belong to the first one"
+    assert not list((addons / "SweatyGuildAccountant_Database").iterdir()), "wrote in somebody else's folder"
+    expect(run(), "No newer copy yet")
+    assert (data / "Data.lua").read_text() == text
+    print("ok    copies for the button, and leaves the data alone without a newer one")
+
+    # a made up ledger out of the lua tests, turned into spreadsheets
+    subprocess.run([sys.executable, pathlib.Path(__file__).parent / "run.py", saved / "SweatyGuildAccountant.lua"], check=True, capture_output=True)
+    out = root / "Documents"
+    r = subprocess.run([pwsh, "-NoProfile", "-File", tools / "export-ledger.ps1", "-WtfFolder", root / "WTF", "-OutFolder", out], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    books = list(out.glob("*.xlsx"))
+    assert len(books) == 2, [f.name for f in out.iterdir()]
+    cells = ""
+    for book in books:
+        with zipfile.ZipFile(book) as z:
+            assert z.testzip() is None
+            for name in z.namelist():
+                if name.endswith(".xml"):
+                    xml.dom.minidom.parseString(z.read(name))
+                    cells += z.read(name).decode()
+    expect(cells, "Copper Ore", "Blade &lt;1&gt;")
+    assert "not this" not in cells
+    print("ok    turns the ledger into two spreadsheets")
+
+    # only windows can schedule, so skip that line
+    stop = f"function Unregister-ScheduledTask {{}}; & '{tools / 'auction-data.ps1'}' -Remove -StateFolder '{root / 'state'}' -DataFolder '{data}'"
+    subprocess.run([pwsh, "-NoProfile", "-Command", stop], check=True, capture_output=True)
+    assert sorted(f.name for f in addons.iterdir()) == ["SweatyGuildAccountant_Data", "SweatyGuildAccountant_Database"]
+    assert not (root / "state").exists() and (data / "Data.lua").read_text() == "-- Turned off.\n"
+    print("ok    stops, and takes its folders along")
+finally:
+    server.shutdown()
+    shutil.rmtree(root)

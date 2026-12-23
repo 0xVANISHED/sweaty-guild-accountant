@@ -1,0 +1,11 @@
+## Interface: 16001
+## Title: Sweaty Guild Accountant: auction data
+## Notes: Prices and sales per day from Blizzard's auction data. Written by the helper in Tools.
+## Author: 0xVANISHED
+## Version: @project-version@
+## Category: Auction House
+## Group: SweatyGuildAccountant
+## SavedVariables: SweatyGuildAccountantKeys
+
+Data.lua
+Status.lua

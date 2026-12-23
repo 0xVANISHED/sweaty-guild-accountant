@@ -1,0 +1,25 @@
+## Interface: 16001
+## Title: Sweaty Guild Accountant
+## Notes: Sells guild bank items on the auction house and keeps the books.
+## Author: 0xVANISHED
+## Version: @project-version@
+## Category: Auction House
+## Group: SweatyGuildAccountant
+## SavedVariables: SweatyGuildAccountantDB, SweatyGuildAccountantExport
+## Dependencies: Auctionator
+## OptionalDeps: DaylightUI, SweatyGuildAccountant_Data
+## IconTexture: Interface\AddOns\SweatyGuildAccountant\icon
+## AddonCompartmentFunc: SweatyGuildAccountant_Toggle
+
+Core.lua
+Prices.lua
+Rating.lua
+Ledger.lua
+Bank.lua
+Auctions.lua
+Sell.lua
+Vendor.lua
+Report.lua
+Look.lua
+Media\accountant.lua
+UI.lua

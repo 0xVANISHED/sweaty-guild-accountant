@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <radialGradient id="coin" cx=".4" cy=".32" r=".75">
+      <stop offset="0" stop-color="#ffe98a"/><stop offset=".6" stop-color="#ffc52e"/><stop offset="1" stop-color="#e08a10"/>
+    </radialGradient>
+    <linearGradient id="sweat" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#c9f3ff"/><stop offset="1" stop-color="#1e9bf0"/>
+    </linearGradient>
+  </defs>
+  <!-- a coin with a face -->
+  <circle cx="32" cy="32" r="30.5" fill="#8a4a08"/>
+  <circle cx="32" cy="32" r="28" fill="url(#coin)"/>
+  <!-- worried brows -->
+  <path d="M11 22 Q17 14 25 14 M53 24 Q48 15 40 14" fill="none" stroke="#5a2c05" stroke-width="4" stroke-linecap="round"/>
+  <!-- wide eyes, looking away -->
+  <g stroke="#5a2c05" stroke-width="2" fill="#fff">
+    <ellipse cx="21" cy="29" rx="8" ry="8.5"/><ellipse cx="42" cy="29" rx="8" ry="8.5"/>
+  </g>
+  <circle cx="18" cy="31" r="3.6" fill="#1c1208"/><circle cx="39" cy="31" r="3.6" fill="#1c1208"/>
+  <!-- gritted teeth -->
+  <rect x="17" y="42" width="28" height="11" rx="5" fill="#fff" stroke="#5a2c05" stroke-width="3"/>
+  <path d="M24 42 V53 M31 42 V53 M38 42 V53" stroke="#5a2c05" stroke-width="2"/>
+  <!-- sweat -->
+  <g fill="url(#sweat)" stroke="#0b4f8a" stroke-width="2" stroke-linejoin="round">
+    <path d="M53 4 C58 13 62 17 62 23 A8 8 0 0 1 46 23 C46 17 50 13 53 4 Z"/>
+    <path d="M8 34 C11 40 14 43 14 47 A6 6 0 0 1 2 47 C2 43 5 40 8 34 Z"/>
+  </g>
+  <path d="M50 21 Q50 26 53 27" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+</svg>
