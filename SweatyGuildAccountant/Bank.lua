@@ -13,6 +13,8 @@ local settlePending, queueRunning = false, false
 local PATIENCE = 3               -- seconds the bags and the bank may be out of step
 
 function ns.AtBank() return isOpen end
+function ns.BankReady() return isOpen and ready end -- every tab has loaded
+function ns.Taking() return queueRunning end
 
 -- guild.protected[tab] = true for the tabs we never touch. picked in the settings,
 -- and a tab that gets the name "reserve" is protected from the start
@@ -53,8 +55,9 @@ local function BankCounts()
 end
 
 function ns.ProtectTab(tab, on)
-  local guild = ns.Guild()
+  local guild, sorting = ns.Guild(), ns.Sorting()
   if not guild then return end
+  if on and sorting and sorting.tab == tab then ns.StopSort("That tab is protected now, so sorting stopped.") end
   guild.protected = guild.protected or {}
   guild.protected[tab] = on or nil
   if guild.flipped then guild.flipped[tab] = nil end
@@ -73,25 +76,29 @@ function ns.KnownTabs()
   return list
 end
 
--- tabs start switched on, protected ones off. flipped are the ones you clicked
+-- your rank can look at it, but not take anything out
+local function IsLocked(tab) return select(5, GetGuildBankTabInfo(tab)) == 0 end
+
+-- tabs start switched on, protected ones off. flipped are the ones you clicked. locked ones are always off
 local function IsShown(guild, tab)
+  if IsLocked(tab) then return false end
   return (guild and guild.flipped and guild.flipped[tab] or false) == IsProtected(guild, tab)
 end
 
 -- the tabs you can see, for the filter on the Guild bank page:
--- { { tab, name, protected, shown } }. protected tabs are only ever shown to look at
+-- { { tab, name, protected, locked, shown } }. protected tabs are only ever shown to look at
 function ns.BankTabs()
   local guild, list = ns.Guild(), {}
   Tabs(function(tab, name)
     list[#list + 1] = { tab = tab, name = name and name ~= "" and name or "Tab " .. tab,
-      protected = IsProtected(guild, tab), shown = IsShown(guild, tab) }
+      protected = IsProtected(guild, tab), locked = IsLocked(tab), shown = IsShown(guild, tab) }
   end)
   return list
 end
 
 function ns.ToggleTab(tab)
   local guild = ns.Guild()
-  if not guild then return end
+  if not guild or IsLocked(tab) then return end
   guild.flipped = guild.flipped or {}
   guild.flipped[tab] = not guild.flipped[tab] or nil
   ns.Changed()
@@ -138,7 +145,8 @@ local SettleSoon
 -- arrived in the other was moved by you. if only one side changed for a few
 -- seconds, it was something else (another member, food you ate): accept it
 local function Settle()
-  if not isOpen or not ready then return end
+  -- a stack on its way to another slot isn't a withdrawal. sorting asks for this when it's done
+  if not isOpen or not ready or ns.Sorting() then return end
   local bags, links = ns.BagCounts()
   local bank, protected = BankCounts()
   local keys = {}
@@ -197,6 +205,7 @@ function SettleSoon()
     Settle()
   end)
 end
+ns.CheckBank = SettleSoon
 
 local function RunQueue()
   if queueRunning then return end
@@ -232,6 +241,7 @@ end
 function ns.TakeToSell(item, all)
   if item.protected then return end
   if not isOpen or not ready then ns.Print("Open the guild bank first.") return end
+  if ns.Sorting() then ns.Print("Still sorting the bank. Try again in a moment.") return end
   local stacks = ns.ScanBank(false, true)[item.key]
   stacks = stacks and stacks.stacks or {}
   table.sort(stacks, function(a, b) return a.qty > b.qty end)
@@ -538,6 +548,7 @@ end)
 
 ns.On("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", function(kind)
   if kind ~= BANKER then return end
+  ns.StopSort("The bank closed, so sorting stopped.")
   Settle()
   isOpen, ready = false, false
   ns.Changed()

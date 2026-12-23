@@ -1,4 +1,4 @@
--- the window, and its tabs: guild bank, to sell, ledger, report.
+-- the window, and its tabs: guild bank, to sell, ledger, report, sort bank.
 -- and the settings, in the game's own menu under AddOns
 local _, ns = ...
 
@@ -208,8 +208,12 @@ end
 
 -- guild bank
 
+local LOCK = "|TInterface\\LFGFrame\\UI-LFG-ICON-LOCK:14:14:0:0:32:32:0:28:0:28:170:170:170|t" -- in gray
+
 local function BuildBank(page)
-  local list = List(page, {
+  local body = CreateFrame("Frame", nil, page) -- the list, under the row of tabs
+  body:SetPoint("BOTTOMRIGHT")
+  local list = List(body, {
     { "Item", 195, "LEFT", function(i) return i.name or "" end },
     { "Qty", 40, "RIGHT", function(i) return i.qty end },
     { "Use", 34, "CENTER", function(i) return i.score or 0 end },
@@ -241,39 +245,76 @@ local function BuildBank(page)
   label:SetPoint("LEFT", auto, "RIGHT", 6, 0)
   label:SetText("Sell everything I take out for the guild")
 
-  -- one pill per bank tab, from the right: green "ok" is shown, red "X" is not.
-  -- a pill's text can't change, so there is one for each state
-  local pills = {}
-  local function Pills()
-    for _, pill in pairs(pills) do pill:Hide() end
-    local left
-    local tabs = ns.AtBank() and ns.BankTabs() or {}
-    for i = #tabs, 1, -1 do
-      local t = tabs[i]
-      local text = (t.shown and Colored("ff66ff66", "ok") or Colored("ffff6666", "X")) .. " " .. t.name
-      local id = t.tab .. text .. tostring(t.protected)
-      local pill = pills[id]
-      if not pill then
-        pill = Look.Pill(page, text)
-        pills[id] = pill
-        pill:SetScript("OnClick", function() ns.ToggleTab(t.tab) end)
-        if t.protected then
-          Hint(pill, t.name, (t.shown and "Shown. Click to hide." or "Hidden. Click to show.")
-            .. " Protected, never sold.")
-        else
-          Hint(pill, t.name, t.shown and "Shown. Click to hide." or "Hidden, and never taken from. Click to show.")
-        end
-      end
-      pill:ClearAllPoints()
-      if left then pill:SetPoint("RIGHT", left, "LEFT", -4, 0) else pill:SetPoint("TOPRIGHT", page, "BOTTOMRIGHT", -2, -5) end
-      pill:Show()
-      left = pill
+  -- which tabs to list, right above the list. one that's locked for your rank is off and stays off
+  local top = CreateFrame("Frame", nil, page)
+  top:SetPoint("TOPLEFT")
+  top:SetPoint("TOPRIGHT")
+  top:EnableMouse(true)
+  Tip(top, function()
+    GameTooltip:AddLine("Bank tabs")
+    Say("On: its items are in the list.")
+    Say("Off: hidden, and never taken from.")
+    Say("Protected: only to look at, never sold.")
+    Say(LOCK .. " Locked: your rank can't take from it.")
+  end, "ANCHOR_CURSOR")
+  local from = Text(top, "label")
+  from:SetPoint("LEFT", top, "TOPLEFT", 4, -12)
+  from:SetText("Show items from")
+  local boxes = {} -- [tab] = its box. box.tab comes from ns.BankTabs()
+  local function TabBox(tab)
+    local box = Look.Check(top, function() ns.ToggleTab(tab) end)
+    box:SetMotionScriptsWhileDisabled(true)
+    box.name = Text(box, "body")
+    box.name:SetPoint("LEFT", box, "RIGHT", 6, 0)
+    -- a thin frame around the switch and its name, so you see what goes together
+    local back = box:CreateTexture(nil, "BACKGROUND")
+    back:SetPoint("LEFT", -7, 0)
+    back:SetPoint("RIGHT", box.name, 8, 0)
+    back:SetHeight(24)
+    back:SetColorTexture(1, 1, 1, 0.05)
+    for _, side in ipairs({ { "TOPLEFT", "TOPRIGHT" }, { "BOTTOMLEFT", "BOTTOMRIGHT" }, { "TOPLEFT", "BOTTOMLEFT" }, { "TOPRIGHT", "BOTTOMRIGHT" } }) do
+      local line = box:CreateTexture(nil, "BORDER")
+      line:SetPoint(side[1], back)
+      line:SetPoint(side[2], back)
+      line:SetSize(1, 1)
+      line:SetColorTexture(1, 1, 1, 0.3)
     end
+    Tip(box, function()
+      GameTooltip:AddLine(box.tab.name)
+      if box.tab.locked then Say("Locked. Your rank can't take anything from this tab.") return end
+      Say((box.tab.shown and "Shown. Click to hide." or "Hidden. Click to show.") .. (box.tab.protected and " Protected, never sold." or ""))
+    end)
+    boxes[tab] = box
+    return box
+  end
+  local function TabBoxes()
+    local tabs = ns.AtBank() and ns.BankTabs() or {}
+    top:SetShown(#tabs > 0)
+    for _, box in pairs(boxes) do box:Hide() end
+    local x, y = (from:GetStringWidth() or 100) + 23, -12
+    for _, t in ipairs(tabs) do
+      local box = boxes[t.tab] or TabBox(t.tab)
+      box.tab = t
+      Look.SetChecked(box, t.shown)
+      Enable(box, not t.locked)
+      box:SetAlpha(t.locked and 0.6 or 1)
+      local name = t.locked and LOCK .. " " .. t.name or t.name .. (t.protected and " (protected)" or "")
+      box.name:SetText(t.shown and name or Colored("ff9d9d9d", name))
+      local label = 6 + (box.name:GetStringWidth() or 80)
+      local width = (box:GetWidth() or 24) + label
+      if x + width + 8 > WIDTH - 28 then x, y = 11, y - 28 end
+      box:SetPoint("LEFT", top, "TOPLEFT", x, y)
+      box:SetHitRectInsets(-7, -label - 8, 0, 0) -- all of the frame is the button
+      box:Show()
+      x = x + width + 23
+    end
+    top:SetHeight(12 - y)
+    body:SetPoint("TOPLEFT", 0, #tabs > 0 and y - 18 or 0)
   end
 
   return function()
     Look.SetChecked(auto, ns.db.settings.autoTag)
-    Pills()
+    TabBoxes()
     if not ns.AtBank() then
       list:Show({}, "Open the guild bank to see what's in it.")
       return
@@ -290,7 +331,7 @@ local function BuildBank(page)
     end
     for _, item in pairs(ns.ScanBank(false, true)) do Add(item, false) end
     for _, item in pairs(ns.ScanBank(true, true)) do Add(item, true) end
-    list:Show(items, "Nothing here. Show more tabs at the bottom right.")
+    list:Show(items, "Nothing here. Switch on more tabs above.")
   end
 end
 
@@ -833,6 +874,225 @@ local function BuildReport(page)
   end
 end
 
+-- sort bank
+
+local CELL = 38
+
+-- a picture of a bank tab, laid out like the real one. returns fill(items) and its slots
+local function Grid(page, title, x)
+  local label = Text(page, "label")
+  label:SetPoint("TOPLEFT", x, -36)
+  label:SetText(title)
+  local cells = {}
+  for slot = 1, 98 do
+    local cell = CreateFrame("Button", nil, page)
+    cell:SetSize(CELL - 3, CELL - 3)
+    cell:SetPoint("TOPLEFT", x + math.floor((slot - 1) / 7) * CELL, -56 - (slot - 1) % 7 * CELL)
+    cell.back = cell:CreateTexture(nil, "BACKGROUND")
+    cell.back:SetAllPoints()
+    cell.icon = cell:CreateTexture(nil, "ARTWORK")
+    cell.icon:SetPoint("TOPLEFT", 3, -3)
+    cell.icon:SetPoint("BOTTOMRIGHT", -3, 3)
+    cell.rarity = cell:CreateTexture(nil, "OVERLAY") -- a line over green items and better
+    cell.rarity:SetPoint("TOPLEFT", 3, -3)
+    cell.rarity:SetPoint("TOPRIGHT", -3, -3)
+    cell.rarity:SetHeight(4)
+    cell.count = cell:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
+    cell.count:SetPoint("BOTTOMRIGHT", -4, 4)
+    Tip(cell, function()
+      if not cell.item then return false end
+      GameTooltip:SetHyperlink(cell.item.link)
+      Say(cell.item.group, cell.r, cell.g, cell.b)
+      Fact("Value, each", Price(ns.Value(cell.item.link)))
+    end)
+    cell:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    cell:SetScript("OnClick", function(_, button)
+      if not cell.item then return end
+      if button == "RightButton" then ns.ToggleSpecial(cell.item.link) else HandleModifiedItemClick(ns.Label(cell.item.link)) end
+    end)
+    cells[slot] = cell
+  end
+  return function(items)
+    for slot, cell in ipairs(cells) do
+      local item = items[slot]
+      cell.item = item
+      cell.icon:SetShown(item ~= nil)
+      cell.rarity:SetShown(item ~= nil and item.quality >= 2)
+      cell.count:SetText(item and item.qty > 1 and item.qty or "")
+      if item then
+        cell.icon:SetTexture(item.icon)
+        cell.r, cell.g, cell.b = Look.RGB(item.color)
+        cell.back:SetColorTexture(cell.r, cell.g, cell.b, 0.9)
+        local r, g, b = C_Item.GetItemQualityColor(item.quality)
+        cell.rarity:SetColorTexture(r, g, b)
+      else
+        cell.back:SetColorTexture(1, 1, 1, 0.05)
+      end
+    end
+  end, cells
+end
+
+local function BuildSort(page)
+  local FillNow = Grid(page, "Now", 4)
+  local FillAfter, sorted = Grid(page, "Sorted", WIDTH - 28 - 14 * CELL)
+  local arrow = Text(page, "big")
+  arrow:SetTextScale(2)
+  arrow:SetText(">")
+  arrow:SetPoint("CENTER", page, "TOPLEFT", WIDTH / 2 - 14, -56 - 3.5 * CELL)
+
+  local orders = {}
+  for i = #ns.SORT_BY, 1, -1 do
+    local by = ns.SORT_BY[i]
+    local b = Look.Choice(page, by, 64, function() ns.SetSortBy(by) end)
+    b:SetPoint("TOPRIGHT", -8 - (#ns.SORT_BY - i) * 66, -31)
+    orders[by] = b
+  end
+  local orderLabel = Text(page)
+  orderLabel:SetPoint("RIGHT", orders[ns.SORT_BY[1]], "LEFT", -8, 0)
+  orderLabel:SetText("Inside a group, by")
+  local empty = Text(page, "off")
+  empty:SetPoint("CENTER")
+  local status = Text(page)
+  status:SetPoint("TOPLEFT", page, "BOTTOMLEFT", 4, -10)
+  status:SetWidth(800)
+
+  local picked, shown -- the bank tab you clicked, and the one on the page
+  local go = Button(page, "Sort this tab", 164, function()
+    if ns.Sorting() then ns.StopSort("Sorting stopped.") else ns.SortTab(shown) end
+  end, 26)
+  Look.Main(go)
+  go:SetPoint("TOPRIGHT", page, "BOTTOMRIGHT", 0, -3)
+
+  local reset = Button(page, "Default order", 120, function() ns.ResetGroups() end, 26)
+  reset:SetPoint("RIGHT", go, "LEFT", -6, 0)
+
+  -- drag a group, by its name or by its items in the sorted tab, onto another one
+  local chips, dragged = {}, nil
+  local ghost = CreateFrame("Frame", nil, page) -- its name, stuck to the mouse
+  ghost:SetFrameStrata("TOOLTIP")
+  ghost:SetSize(1, 1)
+  ghost:Hide()
+  local ghostText = Text(ghost, "big")
+  ghostText:SetPoint("BOTTOMLEFT", 12, 4)
+  ghost:SetScript("OnUpdate", function()
+    local x, y = GetCursorPosition()
+    local scale = ghost:GetEffectiveScale()
+    ghost:ClearAllPoints()
+    ghost:SetPoint("CENTER", UIParent, "BOTTOMLEFT", x / scale, y / scale)
+  end)
+  local function Draggable(widget)
+    widget:RegisterForDrag("LeftButton")
+    widget:SetScript("OnDragStart", function()
+      if not widget.item or ns.Sorting() then return end
+      dragged = widget.item.group
+      ghostText:SetText(Colored("ff" .. widget.item.color, dragged))
+      ghost:Show()
+      GameTooltip:Hide()
+    end)
+    widget:SetScript("OnDragStop", function()
+      local name = dragged
+      dragged = nil
+      ghost:Hide()
+      if not name then return end
+      for _, list in ipairs({ chips, sorted }) do
+        for _, other in ipairs(list) do
+          if other.item and other:IsShown() and other:IsMouseOver() then return ns.MoveGroup(name, other.item.group) end
+        end
+      end
+    end)
+  end
+  for _, cell in ipairs(sorted) do Draggable(cell) end
+
+  local function Chip(i)
+    local chip = CreateFrame("Button", nil, page)
+    chip:SetHeight(22)
+    chip.back = chip:CreateTexture(nil, "BACKGROUND")
+    chip.back:SetAllPoints()
+    chip.text = Text(chip, "body")
+    chip.text:SetPoint("CENTER")
+    Look.RowHighlight(chip)
+    Draggable(chip)
+    chips[i] = chip
+    return chip
+  end
+  local hint = Text(page, "off")
+  -- the groups in this tab, left to right
+  local function Chips(legend)
+    local x, y = 4, -68 - 7 * CELL
+    for i, g in ipairs(legend) do
+      local chip = chips[i] or Chip(i)
+      chip.item = { group = g.name, color = g.color }
+      chip.text:SetText(Colored("ff" .. g.color, ("%s %d"):format(g.name, g.stacks)))
+      local r, green, b = Look.RGB(g.color)
+      chip.back:SetColorTexture(r, green, b, 0.15)
+      local width = (chip.text:GetStringWidth() or 80) + 16
+      if x + width > WIDTH - 28 then x, y = 4, y - 26 end
+      chip:SetWidth(width)
+      chip:SetPoint("TOPLEFT", x, y)
+      chip:Show()
+      x = x + width + 4
+    end
+    for i = #legend + 1, #chips do chips[i]:Hide() end
+    hint:SetPoint("TOPLEFT", 4, y - 32)
+    hint:SetText(#legend > 0 and "Drag a group to move it. Right-click an item to put it in Quest, raid and keys, or take it out." or "")
+  end
+
+  local choices = {} -- by number and name, since a name can change but a button's text can't
+  local function Choices(tabs)
+    for _, b in pairs(choices) do b:Hide() end
+    for i, t in ipairs(tabs) do
+      local id = t.tab .. t.name .. tostring(t.locked)
+      local b = choices[id]
+      if not b then
+        b = Look.Choice(page, t.locked and LOCK .. " " .. Colored("ff808080", t.name) or t.name, 130, function()
+          if t.locked then return end
+          picked = t.tab
+          ns.Refresh()
+        end)
+        if t.locked then Hint(b, t.name, "Locked. Your rank can't move items in this tab.") end
+        choices[id] = b
+      end
+      b:SetPoint("TOPLEFT", 4 + (i - 1) * 134, 0)
+      b:Show()
+      Look.Pick(b, t == shown)
+    end
+  end
+
+  return function(opened)
+    if opened then
+      dragged = nil
+      ghost:Hide()
+    end
+    local sorting = ns.Sorting()
+    local tabs = ns.AtBank() and ns.BankTabs() or {}
+    local want = sorting and sorting.tab or picked or GetCurrentGuildBankTab()
+    shown = nil
+    for _, t in ipairs(tabs) do
+      if not t.locked and (t.tab == want or not shown) then shown = t end
+    end
+    Choices(tabs)
+    local preview = shown and ns.BankReady() and ns.SortPreview(shown.tab)
+    FillNow(preview and preview.now or {})
+    FillAfter(preview and preview.plan or {})
+    Chips(preview and preview.legend or {})
+    for by, b in pairs(orders) do Look.Pick(b, by == ns.db.settings.sortBy) end
+    reset:SetShown(ns.db.settings.sortOrder ~= nil)
+    Enable(reset, not sorting)
+    empty:SetText(not ns.AtBank() and "Open the guild bank to sort it." or "")
+
+    local why = shown and ns.CantSort(shown)
+    go:SetText(sorting and "Stop" or "Sort this tab")
+    Enable(go, sorting or preview and not why and preview.moves > 0)
+    if not shown then status:SetText(#tabs > 0 and "Every tab is locked for your rank." or "")
+    elseif sorting then status:SetText(preview and ("Sorting, %d to go."):format(preview.moves) or "Sorting...")
+    elseif why then status:SetText(why)
+    elseif not preview then status:SetText("Loading the items...")
+    elseif preview.moves == 0 then
+      status:SetText(ns.SortNote(shown.tab, true) or next(preview.now) and "Already sorted." or "This tab is empty.")
+    else status:SetText((preview.moves == 1 and "1 move. " or ("%d moves. "):format(preview.moves)) .. (ns.SortNote(shown.tab, false) or "")) end
+  end
+end
+
 -- settings
 
 -- the page with the keys. it needs boxes and buttons the game's settings don't have
@@ -1067,7 +1327,7 @@ end
 
 local PAGES = {
   { "bank", "Guild bank", BuildBank }, { "sell", "To sell", BuildSell },
-  { "ledger", "Ledger", BuildLedger }, { "report", "Report", BuildReport },
+  { "ledger", "Ledger", BuildLedger }, { "report", "Report", BuildReport }, { "sort", "Sort bank", BuildSort },
 }
 
 local dataButton
