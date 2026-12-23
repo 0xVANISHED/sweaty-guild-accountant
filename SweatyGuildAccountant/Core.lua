@@ -3,7 +3,7 @@ local ADDON, ns = ...
 
 local defaults = {
   version = 5,
-  guilds = {},     -- [guildKey] = { name, lots, nextLot, log, moneyLog, tabs, protected, flipped, relist, withdrawn, struck }
+  guilds = {},     -- [guildKey] = { name, lots, nextLot, log, moneyLog, tabs, bank, protected, flipped, relist, withdrawn, struck }
   auctions = {},   -- auctions we have seen being posted and not yet settled
   journal = {},    -- every money or item movement, oldest first: the master ledger
   seenMail = {},   -- auction mail that is already booked
@@ -164,6 +164,11 @@ function ns.Label(link)
   local fresh = select(2, C_Item.GetItemInfo(link))
   if fresh and not fresh:find("[]", 1, true) then return fresh end
   return (link:gsub("%[%]", function() return "[" .. (ns.ItemName(link) or "loading...") .. "]" end))
+end
+
+-- don't save the icon the bank gives you: it can be a question mark. the item itself knows
+function ns.Icon(link)
+  return select(10, C_Item.GetItemInfo(link)) or select(5, C_Item.GetItemInfoInstant(link)) or 134400
 end
 
 function ns.VendorPrice(link)

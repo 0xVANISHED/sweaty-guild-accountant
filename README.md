@@ -13,6 +13,7 @@ World of Warcraft Forever addon. Sells guild bank items on the auction house, ke
 - shows what you owe the guild, and pays it
 - writes a receipt for Discord: what sold, what's listed, who donated it
 - sorts the bank, one tab at a time
+- shows the last known bank inventory when you're somewhere else
 
 ## Prerequisites
 
@@ -46,6 +47,8 @@ From source: copy `SweatyGuildAccountant` and `SweatyGuildAccountant_Data` into 
 4. Open the guild bank. **Ledger > Pay the guild**.
 
 **Sort bank** tidies up one bank tab. Pick it, check the preview, click **Sort this tab**. Every kind of item gets its own columns: potions, recipes, trade goods and so on. Quest items, raid drops and keys get their own spot on the far right. All of it goes to the right, so new deposits land on the left. Drag the groups to change their order. Right-click an item to move it in or out of the quest and raid group. Inside a group it goes by rarity, value or type. Half stacks get joined. The game limits how fast things move in the guild bank, so a messy tab takes a bit. Sorting never shows up in the ledger.
+
+Away from the bank, **Guild bank** and **Sort bank** show the last known inventory, in a big orange border. Open the guild bank to update it.
 
 Undercut auctions say by how much, in color:
 

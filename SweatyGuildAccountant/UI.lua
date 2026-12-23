@@ -159,6 +159,7 @@ end
 local SCORE_COLOR = { "ff9d9d9d", "ffffffff", "ffffff66", "ff66ff66", "ff33ccff" }
 local function Since(t)
   local minutes = math.max(0, math.floor((time() - t) / 60))
+  if minutes < 1 then return "just now" end
   if minutes < 60 then return minutes .. " min ago" end
   if minutes < 120 then return "1 hour ago" end
   if minutes < 2880 then return math.floor(minutes / 60) .. " hours ago" end
@@ -206,11 +207,51 @@ local function ItemTooltip(item)
   end
 end
 
+-- away from the bank, its pages show how it looked last time, with a big orange border so you
+-- can't mistake it for the real thing. returns the frame to fill, and Mark() to call on a refresh.
+-- Mark returns true when there's nothing to show at all
+local EDGE, STRIP = 5, 30
+local function LastKnown(page)
+  local content = CreateFrame("Frame", nil, page)
+  content:SetPoint("BOTTOMRIGHT")
+  local border = CreateFrame("Frame", nil, page)
+  border:SetPoint("TOPLEFT", -7, 2)
+  border:SetPoint("BOTTOMRIGHT", 7, -2)
+  border:SetFrameLevel(page:GetFrameLevel() + 30) -- over the rows, but clicks go through
+  border:Hide()
+  for _, side in ipairs({ { "TOPLEFT", "TOPRIGHT" }, { "BOTTOMLEFT", "BOTTOMRIGHT" }, { "TOPLEFT", "BOTTOMLEFT" }, { "TOPRIGHT", "BOTTOMRIGHT" } }) do
+    local line = border:CreateTexture(nil, "ARTWORK")
+    line:SetPoint(side[1])
+    line:SetPoint(side[2])
+    line:SetSize(EDGE, EDGE)
+    line:SetColorTexture(1, 0.5, 0)
+  end
+  local strip = border:CreateTexture(nil, "BACKGROUND")
+  strip:SetPoint("TOPLEFT")
+  strip:SetPoint("TOPRIGHT")
+  strip:SetHeight(STRIP)
+  strip:SetColorTexture(1, 0.5, 0, 0.3)
+  border.says = Text(border, "big")
+  border.says:SetPoint("CENTER", strip, 0, -2)
+  return content, function()
+    local t = ns.LastLook()
+    border:SetShown(t ~= nil)
+    content:SetPoint("TOPLEFT", 0, t and -STRIP - 4 or 0)
+    if t then
+      border.says:SetText(ns.AtBank() and "Loading the guild bank..."
+        or ("Last known inventory (%s). Open the guild bank to update it."):format(Since(t)))
+    end
+    return not t and not ns.BankReady()
+  end
+end
+
 -- guild bank
 
 local LOCK = "|TInterface\\LFGFrame\\UI-LFG-ICON-LOCK:14:14:0:0:32:32:0:28:0:28:170:170:170|t" -- in gray
 
 local function BuildBank(page)
+  local Mark
+  page, Mark = LastKnown(page)
   local body = CreateFrame("Frame", nil, page) -- the list, under the row of tabs
   body:SetPoint("BOTTOMRIGHT")
   local list = List(body, {
@@ -230,7 +271,7 @@ local function BuildBank(page)
     row.cells[5]:SetText(Price(item.worth.usual))
     row.cells[6]:SetText(Price(item.worth.afterCut and item.worth.afterCut * item.qty))
     row.cells[7]:SetText(Colored(ADVICE_COLOR[item.advice], item.advice))
-    row.take:SetShown(not item.protected)
+    row.take:SetShown(not item.protected and ns.BankReady())
     row.cells[8]:SetText(DonorText(item.donors, "-"))
   end, ItemTooltip, function(row)
     row.take = Button(row, "Sell", 60, function() ns.TakeToSell(row.item, IsShiftKeyDown()) end)
@@ -288,7 +329,7 @@ local function BuildBank(page)
     return box
   end
   local function TabBoxes()
-    local tabs = ns.AtBank() and ns.BankTabs() or {}
+    local tabs = ns.BankTabs()
     top:SetShown(#tabs > 0)
     for _, box in pairs(boxes) do box:Hide() end
     local x, y = (from:GetStringWidth() or 100) + 23, -12
@@ -315,8 +356,8 @@ local function BuildBank(page)
   return function()
     Look.SetChecked(auto, ns.db.settings.autoTag)
     TabBoxes()
-    if not ns.AtBank() then
-      list:Show({}, "Open the guild bank to see what's in it.")
+    if Mark() then
+      list:Show({}, ns.AtBank() and "Loading the guild bank..." or "Open the guild bank to see what's in it.")
       return
     end
     local items = {}
@@ -878,7 +919,7 @@ end
 
 local CELL = 38
 
--- a picture of a bank tab, laid out like the real one. returns fill(items) and its slots
+-- a picture of a bank tab, laid out like the real one. returns fill(items), its slots and its title
 local function Grid(page, title, x)
   local label = Text(page, "label")
   label:SetPoint("TOPLEFT", x, -36)
@@ -929,11 +970,13 @@ local function Grid(page, title, x)
         cell.back:SetColorTexture(1, 1, 1, 0.05)
       end
     end
-  end, cells
+  end, cells, label
 end
 
 local function BuildSort(page)
-  local FillNow = Grid(page, "Now", 4)
+  local Mark
+  page, Mark = LastKnown(page)
+  local FillNow, _, now = Grid(page, "Now", 4)
   local FillAfter, sorted = Grid(page, "Sorted", WIDTH - 28 - 14 * CELL)
   local arrow = Text(page, "big")
   arrow:SetTextScale(2)
@@ -1063,22 +1106,23 @@ local function BuildSort(page)
       dragged = nil
       ghost:Hide()
     end
-    local sorting = ns.Sorting()
-    local tabs = ns.AtBank() and ns.BankTabs() or {}
+    local nothing, sorting = Mark(), ns.Sorting()
+    local tabs = ns.BankTabs()
     local want = sorting and sorting.tab or picked or GetCurrentGuildBankTab()
     shown = nil
     for _, t in ipairs(tabs) do
       if not t.locked and (t.tab == want or not shown) then shown = t end
     end
     Choices(tabs)
-    local preview = shown and ns.BankReady() and ns.SortPreview(shown.tab)
+    local preview = shown and ns.SortPreview(shown.tab)
+    now:SetText(ns.LastLook() and "Last known" or "Now")
     FillNow(preview and preview.now or {})
     FillAfter(preview and preview.plan or {})
     Chips(preview and preview.legend or {})
     for by, b in pairs(orders) do Look.Pick(b, by == ns.db.settings.sortBy) end
     reset:SetShown(ns.db.settings.sortOrder ~= nil)
     Enable(reset, not sorting)
-    empty:SetText(not ns.AtBank() and "Open the guild bank to sort it." or "")
+    empty:SetText(nothing and (ns.AtBank() and "Loading the guild bank..." or "Open the guild bank to sort it.") or "")
 
     local why = shown and ns.CantSort(shown)
     go:SetText(sorting and "Stop" or "Sort this tab")

@@ -11,6 +11,7 @@ Sells guild bank items on the auction house, keeps the books, pays the guild bac
 - shows what you owe the guild, and pays it
 - writes a receipt for Discord: what sold, what's listed, who donated it
 - sorts the bank, one tab at a time, with a preview
+- shows the last known bank inventory when you're somewhere else
 
 **How**
 
