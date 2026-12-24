@@ -1,20 +1,19 @@
--- every price comes through here: Auctionator (only the API they document), Blizzard's own
--- auction data (optional), which the helper drops into the SweatyGuildAccountant_Data addon.
--- want another price source? this is the only file you have to touch
+-- what things are worth. prices come from Auctionator (only the API they document) and from Blizzard's
+-- own auction data, if you run the helper. want another source? this is the only file to touch
 local _, ns = ...
 local CALLER = "SweatyGuildAccountant"
+local HOUR, DAY = 3600, 86400
 
--- what the auction house keeps. the sale mail gives the real figure
+ns.TIMES = { 2, 8, 24 } -- the hours you can list for
+
 function ns.Cut(neutral) return neutral and 0.15 or 0.05 end
 
--- when Blizzard made the copy of its auction data we have, or nil
+-- when Blizzard made our copy of its data
 function ns.MarketTime() return SweatyGuildAccountantFeed and SweatyGuildAccountantFeed.t end
 
--- ok this one is a hack. the game reads an addon's files when that addon loads, and an
--- addon only loads once. so the helper makes eight extra addons with the same data that load
--- on demand, and every one of them is good for one refresh without a /reload. once they are
--- all used up you do have to reload, and then you get all eight back
-local SPARES, KEEP_FOR_CLICKS, HOUR = 8, 3, 3600
+-- ok this one is a hack. the game only reads an addon's files when that addon loads, and it only loads
+-- once. so the helper makes eight extra addons with the same data, each good for one refresh without a /reload
+local SPARES, KEEP_FOR_CLICKS = 8, 3
 local lastLook = 0
 
 local function Spares()
@@ -27,7 +26,7 @@ local function Spares()
 end
 function ns.CanLoadData() return #Spares() > 0 end
 
--- bring in what the helper fetched last. returns true if it's newer, or nil and why not
+-- returns true if there was newer data, or nil and why not
 local function LoadData()
   local before = ns.MarketTime() or 0
   lastLook = time()
@@ -45,25 +44,22 @@ local function LoadData()
   return nil, "This needs a reload now. Click again to do it."
 end
 
--- the button in the window
 function ns.GetNewData()
   if not ns.CanLoadData() then ReloadUI() return end
   local newer, why = LoadData()
   ns.Print(newer and "Auction data updated, %d minutes old." or why, (time() - (ns.MarketTime() or 0)) / 60)
 end
 
--- by itself when you open the auction house and a newer copy should be there
 ns.On("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", function(kind)
   if kind ~= Enum.PlayerInteractionType.Auctioneer then return end
-  if (ns.MarketTime() or time()) < time() - 1.5 * HOUR and lastLook < time() - HOUR and #Spares() > KEEP_FOR_CLICKS then LoadData() end
+  local old = (ns.MarketTime() or time()) < time() - 1.5 * HOUR
+  if old and lastLook < time() - HOUR and #Spares() > KEEP_FOR_CLICKS then LoadData() end
 end)
 
--- the Blizzard API keys for the helper. they live in the saved file of the
--- SweatyGuildAccountant_Data addon, away from the ledger, so sharing the ledger can't
--- leak them. nothing may print or export them. without that addon there's no helper either
+-- the Blizzard API keys are saved by the SweatyGuildAccountant_Data addon, so sharing your ledger can't
+-- leak them. never print or export them
 function ns.HasHelper() return C_AddOns.IsAddOnLoaded("SweatyGuildAccountant_Data") end
 
--- first character, asterisks, last two characters
 function ns.MaskedKey(field)
   local key = SweatyGuildAccountantKeys and SweatyGuildAccountantKeys[field]
   if not key then return "" end
@@ -71,8 +67,7 @@ function ns.MaskedKey(field)
   return key:sub(1, 1) .. ("*"):rep(#key - 3) .. key:sub(-2)
 end
 
--- field = clientId or secret (nil value forgets it), faction or neutral (the
--- auction house numbers) or region. returns false if it can't be a key
+-- fields: clientId, secret, region, and the auction house numbers in faction and neutral
 function ns.SetKey(field, value)
   if value and not tostring(value):match("^%w+$") then return false end
   SweatyGuildAccountantKeys = SweatyGuildAccountantKeys or {}
@@ -80,31 +75,36 @@ function ns.SetKey(field, value)
   return true
 end
 
--- the auction house numbers are the same in every region: Alliance, Horde, neutral
+-- the auction house numbers, the same in every region: Alliance, Horde, neutral
 ns.REALM_TYPES = { "Normal", "PvP", "RP", "RP PvP", "Hardcore" }
-local HOUSES = { Normal = { 111, 114, 117 }, PvP = { 110, 113, 116 }, RP = { 119, 120, 121 }, ["RP PvP"] = { 123, 124, 125 },
-  Hardcore = { 112, 115, 118 } }
+local HOUSES = {
+  Normal = { 111, 114, 117 }, PvP = { 110, 113, 116 }, RP = { 119, 120, 121 },
+  ["RP PvP"] = { 123, 124, 125 }, Hardcore = { 112, 115, 118 },
+}
 
--- the game hides the realm, but not which rules it plays by. nil if it won't say
+-- the game hides the realm, but not which rules it plays by
 function ns.RealmType()
   local rules, Active = Enum.GameRule or {}, C_GameRules and C_GameRules.IsGameRuleActive
   if not Active or not rules.PvPRuleset or not rules.RPRuleset then return nil end
   if rules.HardcoreRuleset and Active(rules.HardcoreRuleset) then return "Hardcore" end
   local pvp, rp = Active(rules.PvPRuleset), Active(rules.RPRuleset)
-  return rp and pvp and "RP PvP" or rp and "RP" or pvp and "PvP" or "Normal"
+  if rp then return pvp and "RP PvP" or "RP" end
+  return pvp and "PvP" or "Normal"
 end
 
 local function House(realmType, field)
   local numbers = HOUSES[realmType]
-  return numbers and numbers[field == "neutral" and 3 or UnitFactionGroup("player") == "Alliance" and 1 or 2]
+  if not numbers then return nil end
+  if field == "neutral" then return numbers[3] end
+  return numbers[UnitFactionGroup("player") == "Alliance" and 1 or 2]
 end
 
--- fill in both numbers, for the type you picked or else the one the game says.
--- returns the type, or nil if we can't tell
+-- goes by the game if you don't say which type. returns it, or nil if the game won't tell
 function ns.FindHouses(realmType)
   realmType = realmType or ns.RealmType()
   if not realmType then return nil end
-  for _, field in ipairs({ "faction", "neutral" }) do ns.SetKey(field, House(realmType, field)) end
+  ns.SetKey("faction", House(realmType, "faction"))
+  ns.SetKey("neutral", House(realmType, "neutral"))
   return realmType
 end
 
@@ -121,29 +121,31 @@ function ns.HouseNumber(field)
   return SweatyGuildAccountantKeys and SweatyGuildAccountantKeys[field] or House(ns.RealmType(), field)
 end
 
--- where the helper lives. an addon can't look that up, so this is the default install
-local TOOLS = "C:\\Program Files (x86)\\World of Warcraft\\_forever_\\Interface\\AddOns\\SweatyGuildAccountant_Data\\Tools"
--- quoted, so it works in Win+R with the spaces
-function ns.ToolPath(file) return ('"%s\\%s"'):format(TOOLS, file) end
+-- an addon can't look up where it's installed, so this is the default
+local ADDONS = "C:\\Program Files (x86)\\World of Warcraft\\_forever_\\Interface\\AddOns"
+-- quoted, or Win+R trips over the spaces
+function ns.ToolPath(file) return ('"%s\\SweatyGuildAccountant_Data\\Tools\\%s"'):format(ADDONS, file) end
 
 ns.REGIONS = { "us", "kr", "eu", "tw" } -- in the order GetCurrentRegion() counts them
-function ns.Region() return SweatyGuildAccountantKeys and SweatyGuildAccountantKeys.region or ns.REGIONS[GetCurrentRegion()] or "us" end
+function ns.Region()
+  return SweatyGuildAccountantKeys and SweatyGuildAccountantKeys.region or ns.REGIONS[GetCurrentRegion()] or "us"
+end
 
 -- the helper can't ask the game, so write down what we use
 ns.On("PLAYER_LOGIN", function()
   if not ns.HasHelper() then return end
   ns.SetKey("region", ns.Region())
-  for _, field in ipairs({ "faction", "neutral" }) do ns.SetKey(field, ns.HouseNumber(field)) end
+  ns.SetKey("faction", ns.HouseNumber("faction"))
+  ns.SetKey("neutral", ns.HouseNumber("neutral"))
 end)
 
--- what Blizzard's data says about an item at one kind of auction house:
--- { price (lowest, nil if none is listed), listed, perHour, perDay }. the last two
--- are units sold, nil until the helper has watched for six hours
-local MIN_WATCHED, FRESH = 6, 86400
+local MIN_WATCHED = 6 -- hours, before the sales mean anything
+
+-- Blizzard's data on an item: { price (nil if none is listed), listed, sold, hours, perHour, perDay }
 function ns.Market(key, neutral)
   local feed = SweatyGuildAccountantFeed
-  if not feed or not key or feed.t < time() - FRESH then return nil end
-  -- the data lists an item's bonuses in order; links may not
+  if not feed or not key or feed.t < time() - DAY then return nil end
+  -- the data has an item's bonuses in order, links may not
   local id, bonuses = key:match("^([^%+]+)%+(.+)$")
   if id then
     local list = {}
@@ -157,177 +159,26 @@ function ns.Market(key, neutral)
   price, sold, minutes = tonumber(price), tonumber(sold), tonumber(minutes)
   local market = { price = price > 0 and price or nil, listed = tonumber(listed), sold = sold, hours = minutes / 60 }
   if market.hours >= MIN_WATCHED then
-    -- nothing sold yet doesn't mean never: count it as half a sale
-    market.perHour = math.max(sold, 0.5) / market.hours
+    market.perHour = math.max(sold, 0.5) / market.hours -- nothing sold yet doesn't mean never
     market.perDay = sold / market.hours * 24
   end
   return market
 end
+
+local function SellsDaily(market) return market.hours >= 24 and market.perDay >= 1 end
 
 function ns.Age(days)
   if not days then return "last scan" end
   return days <= 0 and "today" or days == 1 and "yesterday" or days .. " days ago"
 end
 
--- latest lowest price each, and how many days old it is
+-- the lowest price in Auctionator's last scan, and how many days old that is
 local function ScanPrice(link)
   local price = Auctionator.API.v1.GetAuctionPriceByItemLink(CALLER, link)
   if price and price > 0 then return price, Auctionator.API.v1.GetAuctionAgeByItemLink(CALLER, link) end
 end
-
--- bait: a few units listed cheap, so you match them and the seller buys yours. the market
--- goes by the first price with real quantity behind it, so skip what's below that:
--- up to baitShare of what others list, if it's baitNext below the next one. way below
--- normal even a bit more is bait, as long as it's few. the limits are in the settings
-local ENOUGH = 10 -- units on sale to judge by without any history
-local MIN_DAYS = 3 -- fewer days is too little history
-
--- what an item normally goes for, or nil with too little history to say
-function ns.NormalPrice(link)
-  local normal, days = ns.PriceUsual(link)
-  if days >= MIN_DAYS then return normal end
-  local market = ns.Market(ns.ItemKey(link), false)
-  return normal and market and market.price and math.min(normal, market.price) or nil
-end
-
--- rows = { { unit, qty, mine } }, everything on sale. returns the listing to go by and
--- the bait we skipped as { unit, qty }. the listing is nil when it's all bait. bait is
--- "unsure" when it looks like it, but there's too little to go by. next is the listing
--- after it
-function ns.RealPrice(link, rows)
-  table.sort(rows, function(a, b) return a.unit < b.unit end)
-  if not ns.db.settings.ignoreBait or not rows[1] or rows[1].mine then return rows[1] end
-  local normal, others, skipped, real = ns.NormalPrice(link), 0, 0, nil
-  local limits = ns.db.settings.limits
-  local gap, far = 1 - limits.baitNext / 100, 1 - limits.baitNormal / 100
-  for _, r in ipairs(rows) do if not r.mine then others = others + r.qty end end
-  for _, r in ipairs(rows) do
-    local limit = math.max(1, others * limits.baitShare / 100)
-    if normal and r.unit < normal * far then limit = math.max(limit, math.min(limits.baitUnits, others / 3)) end
-    if r.mine or skipped + r.qty > limit then real = r break end
-    skipped = skipped + r.qty
-  end
-  local low = rows[1].unit
-  local just = normal and low >= normal * (real and gap or far) or real and low > real.unit * gap -- just cheaper
-  if skipped == 0 or just or not normal and not real then return rows[1] end
-  if not normal and others < ENOUGH then return rows[1], "unsure", real end
-  return real, { unit = low, qty = skipped }, real
-end
-
--- Auctionator only says how many days old a price is. so we keep the one from when you
--- listed something, and note the time when a later scan has another
-function ns.NoteScans()
-  for _, a in ipairs(ns.db.auctions) do
-    local price = ScanPrice(a.link) or 0
-    if a.scan and price > 0 and price ~= a.scan then a.scanAt = time() end
-    if price > 0 or not a.scan then a.scan = price end
-  end
-end
 function ns.LastScan(link) return ScanPrice(link) or 0 end
 
-local function Units(n) return n < 10 and ("%.1f"):format(n) or ("%d"):format(n + 0.5) end
-
--- is somebody cheaper than this auction of yours? goes by the newest look since you
--- listed it: the auction house itself, Auctionator or Blizzard's data. your own listings
--- don't count. returns nil or { price, by, from, t, tiers, ahead, odds, chance, level }.
--- by = how far below yours, ahead = units that sell before yours, chance = that yours
--- still sells in time (nil if we can't tell), level = "bait" if that's all it seems to be,
--- "small" if you'll probably be fine, "huge" or "real"
-function ns.Undercut(auction)
-  local neutral, mine = auction.neutral or false, auction.unit
-  for _, a in ipairs(ns.db.auctions) do
-    if a.key == auction.key and (a.neutral or false) == neutral and not a.ended and a.ends > time() then mine = math.min(mine, a.unit) end
-  end
-  local best, t = nil, auction.t
-  local function Newer(price, from, seen, bait)
-    if price and price > 0 and seen and seen > t then best, t = { price = price, from = from, t = seen, bait = bait }, seen end
-  end
-  -- these two are a price without a quantity, so anything that low could be bait
-  local limits = ns.db.settings.limits
-  local limit = ns.db.settings.ignoreBait and (ns.NormalPrice(auction.link) or 0) * (1 - limits.baitNormal / 100) or 0
-  local market = ns.Market(auction.key, neutral)
-  if market and market.price then Newer(market.price, "Blizzard", SweatyGuildAccountantFeed.t, market.price < limit) end
-  -- Auctionator doesn't tell random bonuses apart
-  if not neutral and auction.scan and not auction.key:find("+", 1, true) then
-    Newer(auction.scan, "Auctionator", auction.scanAt, auction.scan < limit)
-  end
-  local seen = ns.db.houses[auction.key]
-  seen = seen and seen[neutral and "neutral" or "faction"]
-  if seen then
-    -- a real listing below yours counts, whatever sits under it
-    local bait = seen.bait and seen.next and seen.next >= mine
-    Newer(bait and seen.bait or seen.price, "auction house", seen.t, bait or nil)
-  end
-  if not best or best.price >= mine then return nil end
-  best.by, best.ahead = mine - best.price, 0
-  -- how many there are at each price below yours
-  if best.from == "auction house" then
-    best.tiers = {}
-    for _, row in ipairs(seen.rows or {}) do
-      local last = best.tiers[#best.tiers]
-      if row.unit < mine and not row.mine then
-        if last and last.unit == row.unit then last.qty = last.qty + row.qty else table.insert(best.tiers, { unit = row.unit, qty = row.qty }) end
-      end
-    end
-    for _, tier in ipairs(best.tiers) do best.ahead = best.ahead + tier.qty end
-  elseif market then
-    best.ahead = market.listed or 0
-  end
-  best.odds = ns.SellChance(auction, best.ahead)
-  best.chance = best.odds and best.odds.chance
-  local percent = best.by / mine * 100
-  best.level = best.bait and "bait" or percent > limits.red and "huge" or percent <= limits.green and (best.chance or 1) >= limits.likely / 100 and "small" or "real"
-  return best
-end
-
--- the chance that an auction sells in the time it has left, with this many units going
--- before it. returns nil when there's too little to tell, or { chance (that all of it
--- sells), some (that at least one does), ahead, perDay, from }
-local MIN_SOLD = 3 -- of your own, when there's no sales data
-function ns.SellChance(a, ahead)
-  local neutral, qty = a.neutral or false, a.qty - a.sold - a.back
-  local left = math.max(0, a.ends - time()) / 3600
-  local market = ns.Market(a.key, neutral)
-  local odds = { ahead = ahead }
-  if market and market.perHour then
-    odds.chance = 1 - math.exp(-left * market.perHour / math.max(1, ahead + qty))
-    odds.some = 1 - math.exp(-left * market.perHour / (ahead + 1))
-    odds.perDay = Units(market.perDay)
-    odds.from = ("%d hours of sales data"):format(market.hours)
-  else
-    -- your own sales went at the lowest price, so they say nothing once you're undercut
-    local hours, n = ns.HoursToSell(a.key, neutral)
-    if ahead > 0 or n < MIN_SOLD then return nil end
-    odds.chance = 1 - math.exp(-left / math.max(0.1, hours))
-    odds.from = ("your last %d sales"):format(n)
-  end
-  -- how it went is compared with the first guess, before the correction below
-  a.chance = a.chance or odds.chance
-  -- did more or less sell than we thought? starts out as if 5 went as expected
-  local sold, expected = 5, 5
-  for _, c in ipairs(ns.db.chances) do sold, expected = sold + (c.sold and 1 or 0), expected + c.chance end
-  local fix = sold / expected
-  odds.chance = math.min(0.99, odds.chance * fix)
-  odds.some = odds.some and math.max(odds.chance, math.min(0.99, odds.some * fix))
-  if #ns.db.chances > 0 then odds.from = ("%s, adjusted by %d of your auctions"):format(odds.from, #ns.db.chances) end
-  return odds
-end
-
--- should you cancel an undercut auction and list it again? the deposit is gone when you
--- cancel and when it runs out, so what counts is the chance that it still sells.
--- returns { price, net, vendor, best = "relist", "wait", "bait" or "vendor" }
-function ns.RelistAdvice(a, qty, cheaper)
-  local price = math.max(1, math.floor(cheaper.price * (1 - ns.db.settings.undercut / 100)))
-  local net = math.floor(price * qty * (1 - ns.Cut(a.neutral)))
-  local vendor = ns.VendorPrice(a.link) * qty
-  local best = "relist"
-  if cheaper.level == "bait" then best = "bait"
-  elseif cheaper.level == "small" or (cheaper.chance or 0) >= ns.db.settings.limits.maybe / 100 or a.ends - time() < 7200 then best = "wait"
-  elseif net - a.deposit <= vendor then best = "vendor" end
-  return { price = price, net = net, vendor = vendor, best = best }
-end
-
--- a price from today, or else Blizzard's data
 function ns.PriceNow(link)
   local price, age = ScanPrice(link)
   if price and age == 0 then return price, age end
@@ -336,8 +187,7 @@ function ns.PriceNow(link)
   return price, age
 end
 
--- the best price we have without asking the auction house, and where it's from.
--- Auctionator's comes first, unless it's older than Blizzard's hourly data
+-- the best price we have without asking the auction house, and where it's from
 function ns.StoredPrice(link, neutral)
   local market = ns.Market(ns.ItemKey(link), neutral or false)
   local price, age
@@ -347,28 +197,23 @@ function ns.StoredPrice(link, neutral)
   return price, "Auctionator, " .. ns.Age(age)
 end
 
--- usual price each: the median of the daily prices we wrote down ourselves, over
--- the last 14 days. Auctionator doesn't offer its history to other addons, so
--- this starts empty and gets better each day you scan. each day keeps its lowest price,
--- or one evening of somebody buying out the cheap ones would look normal
-local MAX_DAYS = 14
-local function Today() return math.floor(time() / 86400) end
+-- the usual price is the median of the last 14 days. Auctionator doesn't share its history, so we keep our
+-- own, and it starts out empty. each day counts with its lowest price, or one evening of somebody buying
+-- out the cheap ones would look normal
+local MAX_DAYS, MIN_DAYS = 14, 3
+local function Today() return math.floor(time() / DAY) end
 
 local function Record(link)
   local price, age = ns.PriceNow(link)
-  if not price or age ~= 0 then return end -- only prices seen today
-  local key = ns.ItemKey(link)
-  local entry = ns.db.prices[key]
-  if not entry then
-    entry = { link = link, days = {} }
-    ns.db.prices[key] = entry
-  end
-  local today = Today()
+  if not price or age ~= 0 then return end
+  local key, today = ns.ItemKey(link), Today()
+  local entry = ns.db.prices[key] or { link = link, days = {} }
+  ns.db.prices[key] = entry
   entry.days[today] = math.min(price, entry.days[today] or price)
   for day in pairs(entry.days) do if day <= today - MAX_DAYS then entry.days[day] = nil end end
 end
 
--- returns the price (nil without any) and how many days it's based on
+-- returns the price and how many days it's based on
 function ns.PriceUsual(link)
   Record(link)
   local entry = ns.db.prices[ns.ItemKey(link)]
@@ -383,15 +228,98 @@ function ns.PriceUsual(link)
   return prices[mid], #prices
 end
 
--- after every Auctionator scan, write down today's price of each item we have
--- shown before, so the history grows even when you don't visit the bank
+function ns.NormalPrice(link)
+  local normal, days = ns.PriceUsual(link)
+  if days >= MIN_DAYS then return normal end
+  local market = ns.Market(ns.ItemKey(link), false)
+  return normal and market and market.price and math.min(normal, market.price) or nil
+end
+
+-- all of it per unit. usual needs a few days of history, normal is only good for a warning
+function ns.Worth(link)
+  if ns.VendorOnly(link) then return { vendorOnly = true, days = 0, vendor = ns.VendorPrice(link) } end
+  local now, age = ns.PriceNow(link)
+  local normal, days = ns.PriceUsual(link)
+  return {
+    now = now, age = age, afterCut = now and math.floor(now * (1 - ns.Cut())),
+    usual = days >= MIN_DAYS and normal or nil, normal = normal, days = days,
+    vendor = ns.VendorPrice(link),
+  }
+end
+
+-- what it costs to fill waylaid crates and writs, from the WaylaidCost addon if you have it. an empty one that's cheap
+-- to fill is worth more. this uses its insides, it has no API, so when they change we do without
+local LIFT = 4 -- the most it moves one up or down in the stack rank, as much as a point of use
+local fills, filledAt
+
+local function CheapestFill(cost, source, order)
+  local fill = {}
+  for _, goods in ipairs(order.bundles) do
+    local qty, name = goods[1], goods[2]
+    local price = cost.Quote(source.books[name], qty, source.scannedAt, source.incomplete).cost
+    if price and price < (fill.cost or math.huge) then fill.cost, fill.qty, fill.name = price, qty, name end
+  end
+  return fill
+end
+
+local function ReadFills()
+  local cost, found = WaylaidCostEngine, {}
+  for kind, orders in pairs({ waylaid = WaylaidCostCrates, writs = WaylaidCostWrits }) do
+    local scan, rates = cost.GetSnapshot(kind), {}
+    local source = cost.ResolveAuctionatorPrices(scan, orders) or scan or { books = {} }
+    for _, order in ipairs(orders) do
+      local fill = CheapestFill(cost, source, order)
+      -- a big one costs more but also pays more, in favor or reputation
+      local pays = kind == "writs" and cost.Reputation(order) or cost.FavorReward(order, order.quality, cost.db)
+      if fill.cost and pays then
+        fill.rate = fill.cost / pays
+        rates[#rates + 1] = fill.rate
+      end
+      found[order.itemID] = fill
+    end
+    table.sort(rates)
+    local middle = rates[math.ceil(#rates / 2)]
+    for _, order in ipairs(orders) do
+      local fill = found[order.itemID]
+      if not middle or fill.cost and not fill.rate then
+        found[order.itemID] = nil
+      else
+        local lift = fill.rate and middle / fill.rate or 0
+        fill.lift = math.max(1 / LIFT, math.min(LIFT, lift))
+      end
+    end
+  end
+  return found
+end
+
+-- the cheapest way to fill it: { cost, qty, name, lift = over 1 when it's cheap for what it pays }. no cost when
+-- nobody sells what goes in it
+function ns.Fill(link)
+  if not fills or time() >= filledAt + 60 then
+    local ok, found = pcall(ReadFills)
+    fills, filledAt = ok and found or {}, time()
+  end
+  return fills[ns.ItemID(link)]
+end
+
+-- Auctionator only says how many days old a price is. so we keep the one from when you listed something,
+-- and note the time when a later scan has another
+function ns.NoteScans()
+  for _, a in ipairs(ns.db.auctions) do
+    local price = ns.LastScan(a.link)
+    if a.scan and price > 0 and price ~= a.scan then a.scanAt = time() end
+    if price > 0 or not a.scan then a.scan = price end
+  end
+end
+
+-- a scan also updates the history of everything we've shown before, even if you never visit the bank
 ns.On("PLAYER_LOGIN", function()
   local waiting
   Auctionator.API.v1.RegisterForDBUpdate(CALLER, function()
     if waiting then return end
     waiting = true
     C_Timer.After(2, function()
-      waiting = false
+      waiting, fills = false, nil
       for _, entry in pairs(ns.db.prices) do Record(entry.link) end
       ns.NoteScans()
       ns.WarnUndercut()
@@ -400,32 +328,452 @@ ns.On("PLAYER_LOGIN", function()
   end)
 end)
 
--- everything the window needs to know about what an item is worth, per unit
-function ns.Worth(link)
-  local now, age = ns.PriceNow(link)
-  local normal, days = ns.PriceUsual(link)
-  local usual = days >= MIN_DAYS and normal or nil -- fewer days is only good for a warning
-  local vendor = ns.VendorPrice(link)
-  local afterCut = now and math.floor(now * (1 - ns.Cut())) or nil
-  return { now = now, age = age, usual = usual, normal = normal, days = days, vendor = vendor, afterCut = afterCut }
+-- how much would the guild miss an item? 1 is not at all, 5 is keep it. dumb rules, on purpose
+local C, ENCHANTING = Enum.ItemClass, 8 -- the kind of recipe
+-- the heaviest armor each class ends up wearing: 1 cloth, 2 leather, 3 mail, 4 plate
+local ARMOR = {
+  MAGE = 1, PRIEST = 1, WARLOCK = 1, ROGUE = 2, DRUID = 2,
+  HUNTER = 3, SHAMAN = 3, WARRIOR = 4, PALADIN = 4,
+}
+
+local function BestArmor(class, level)
+  local best = ARMOR[class] or 4
+  if level < 40 and best >= 3 then best = best - 1 end -- mail and plate come at 40
+  return best
 end
 
--- listing time
--- the game refunds the deposit on a sale, so money is only lost on listings that
--- don't sell. for each time we estimate the chance p of selling and expect to
--- lose (1 - p) / p deposits on the way to a sale. the cheapest time wins
-local TIMES = { 2, 8, 24 }
-local GUESS_SHARE = 0.7                    -- how many listings sell at all, until we know
-local GUESS_STACK, GUESS_OTHER = 4, 24     -- hours to sell, until we know
+local roster
+ns.On("GUILD_ROSTER_UPDATE", function() roster = nil end)
 
--- faction houses ask 2.5% of the vendor price per hour as a deposit, and the
--- neutral ones five times that. returns nil when it's too little to tell
+local function Roster()
+  if roster then return roster end
+  roster = {}
+  for i = 1, GetNumGuildMembers() or 0 do
+    local _, _, _, level, _, _, _, _, _, _, class = GetGuildRosterInfo(i)
+    if level and class then roster[#roster + 1] = { level = level, class = class } end
+  end
+  return roster
+end
+
+local function CountUsers(minLevel, armorType)
+  local topGear = minLevel >= (GetMaxLevelForPlayerExpansion() or 60) - 5
+  local n = 0
+  for _, m in ipairs(Roster()) do
+    local outgrown = m.level > minLevel + 5 and not topGear
+    local canWear = not armorType or BestArmor(m.class, math.max(m.level, minLevel)) == armorType
+    if m.level >= minLevel - 5 and not outgrown and canWear then n = n + 1 end
+  end
+  return n
+end
+
+-- what raiders use, and what goes into it. leaves out what's easy to get: vials, spices, cloth, leather, bars, stone.
+-- only knows english, others go by level and rarity
+local USEFUL = [[
+Flask of the Titans: Black Lotus, Gromsblood, Stonescale Oil, Stonescale Eel
+Flask of Supreme Power: Black Lotus, Dreamfoil, Mountain Silversage
+Flask of Distilled Wisdom: Black Lotus, Dreamfoil, Icecap
+Flask of Chromatic Resistance: Black Lotus, Icecap, Mountain Silversage
+Flask of Natural Aggression: Death Lotus, Demonsage, Mountain Silversage
+Flask of Natural Accuracy: Death Lotus, Demonsage, Golden Sansam
+Flask of Natural Precision: Death Lotus, Marefoil, Dreamfoil
+Flask of Natural Swiftness: Death Lotus, Marefoil, Icecap
+Free Action Potion: Blackmouth Oil, Oily Blackmouth, Stranglekelp
+Limited Invulnerability Potion: Ghost Mushroom, Blindweed
+Greater Stoneshield Potion: Stonescale Oil, Stonescale Eel
+Living Action Potion: Heart of the Wild, Icecap, Mountain Silversage
+Major Rejuvenation Potion: Heart of the Wild, Golden Sansam, Dreamfoil
+Major Mana Potion: Dreamfoil, Icecap
+Major Healing Potion
+Mighty Rage Potion: Gromsblood
+Purification Potion: Icecap, Plaguebloom
+Greater Fire Protection Potion: Elemental Fire, Dreamfoil
+Greater Frost Protection Potion: Elemental Water, Dreamfoil
+Greater Nature Protection Potion: Elemental Earth, Dreamfoil
+Greater Holy Protection Potion: Elemental Air, Dreamfoil
+Greater Arcane Protection Potion: Dream Dust, Dreamfoil
+Greater Shadow Protection Potion: Shadow Oil, Fadeleaf, Grave Moss, Dreamfoil
+Major Frenzy Potion: Plaguebloom, Blindweed
+Major Spellblasting Potion: Dreamfoil, Mountain Silversage
+Major Mender's Potion: Dreamfoil, Sungrass
+Elixir of the Mongoose: Mountain Silversage, Plaguebloom
+Elixir of the Grizzly: Gromsblood, Blindweed
+Elixir of the Phalanx: Golden Sansam, Sungrass
+Elixir of the Owl: Dreamfoil, Mountain Silversage
+Elixir of the Whale: Dreamfoil, Gromsblood
+Elixir of Sages: Dreamfoil, Golden Sansam
+Elixir of Ferocity: Gromsblood, Ghost Mushroom
+Elixir of Cunning: Dreamfoil, Gromsblood
+Elixir of Brute Force: Gromsblood, Plaguebloom
+Elixir of Greater Strength: Sungrass, Gromsblood
+Elixir of Greater Agility: Sungrass, Goldthorn
+Elixir of Greater Defense: Stonescale Oil, Stonescale Eel, Sungrass
+Elixir of Greater Fortitude: Sungrass
+Elixir of Shadow Power: Ghost Mushroom
+Elixir of Nature Power: Golden Sansam, Sungrass
+Elixir of Holy Power: Fire Oil, Firefin Snapper, Firebloom
+Elixir of Frost Power: Wintersbite, Khadgar's Whisker
+Greater Arcane Elixir: Dreamfoil, Mountain Silversage
+Greater Mageblood Elixir: Blindweed, Arthas' Tears
+Greater Cleric's Elixir: Arthas' Tears, Purple Lotus
+Major Troll's Blood Elixir: Gromsblood, Plaguebloom
+Gift of Arthas: Arthas' Tears, Blindweed
+Distilled Firewater: Wintersbite, Gromsblood
+Winterfall Firewater
+Dark Rune
+Demonic Rune
+Juju Power: Winterfall E'ko
+Juju Might: Frostmaul E'ko
+R.O.I.D.S.: Snickerfang Jowl, Blasted Boar Lung, Scorpok Pincer
+Ground Scorpok Assay: Scorpok Pincer, Vulture Gizzard, Blasted Boar Lung
+Cerebral Cortex Compound: Basilisk Brain, Vulture Gizzard
+Brilliant Wizard Oil: Large Brilliant Shard, Firebloom
+Brilliant Mana Oil: Large Brilliant Shard, Purple Lotus
+Wizard Oil: Illusion Dust, Firebloom
+Lesser Mana Oil: Dream Dust, Purple Lotus
+Elemental Sharpening Stone: Elemental Earth
+Consecrated Sharpening Stone
+Goblin Sapper Charge
+Dirge's Kickin' Chimaerok Chops: Chimaerok Tenderloin
+Smoked Desert Dumplings: Sandworm Meat
+Grilled Squid: Raw Winter Squid
+Mightfish Steak: Large Raw Mightfish
+Baked Salmon: Raw Whitescale Salmon
+Lobster Stew: Darkclaw Lobster
+Nightfin Soup: Raw Nightfin Snapper
+Sage's Tea: Mountain Silversage
+Savory Turtle Stew
+Steaming Stag Steak
+Swiftstrike Steak
+Bear Bruscitti
+Bat Hachee
+Soaring Pamplona
+Dragonbreath Chili
+Mithril Spurs
+Sniper Scope
+Mooncloth Bag
+Prayer of Fortitude
+raid enchants: Nexus Crystal, Greater Eternal Essence, Illusion Dust, Large Brilliant Shard, Righteous Orb
+raid gear: Arcanite Bar, Arcane Crystal, Delicate Arcanite Converter, Devilsaur Leather, Mooncloth, Felcloth
+raid gear: Malleable Essence of Nature, Living Essence, Essence of Fire, Essence of Water, Essence of Earth
+raid gear: Essence of Air, Essence of Undeath
+camp stations: Golem Heart, Maker's Spark, Essence of Anarchy, Bottled Screams, Undeath Engine, Lich's Index Finger
+]]
+local usedFor = {} -- [name] = what it's for, the most important first. empty for what raiders use as it is
+for line in USEFUL:gmatch("[^\n]+") do
+  local use, parts = line:match("^([^:]+):? ?(.*)$")
+  usedFor[use] = usedFor[use] or {}
+  for part in parts:gmatch("[^,]+") do
+    part = part:match("^ ?(.+)$")
+    usedFor[part] = usedFor[part] or {}
+    table.insert(usedFor[part], use)
+  end
+end
+
+-- why raiders want it, by name. a recipe is as useful as what it makes
+local function Useful(name, class)
+  if class == C.Recipe then return usedFor[name:match("^%a+: (.+)$")] and "Raiders use what it makes." end
+  local uses = usedFor[name]
+  if not uses then return nil end
+  if #uses == 0 then return "Raiders use it." end
+  if #uses == 1 then return ("For %s."):format(uses[1]) end
+  return ("For %s and %d more."):format(uses[1], #uses - 1)
+end
+
+local function RaidLevel() return (GetMaxLevelForPlayerExpansion() or 60) - 10 end
+
+local function IsRaidRecipe(quality, level, class, sub)
+  return class == C.Recipe and (level or 0) >= RaidLevel() and (quality >= 3 or sub == ENCHANTING)
+end
+
+-- the scrolls that drop everywhere
+local COMMON = { Agility = true, Intellect = true, Protection = true, Spirit = true, Stamina = true, Strength = true }
+
+-- why it goes to a vendor whatever others ask for it, or nil
+function ns.VendorOnly(link)
+  local name, _, quality, level, _, _, _, _, _, _, vendor, class, sub = C_Item.GetItemInfo(link)
+  if not quality or Useful(name, class) or ns.IsSpecial(link) or ns.Fill(link) then return nil end
+  -- a lockbox counts as junk for the game, but it has something in it
+  local junk = class == C.Miscellaneous and sub == 0 and quality < 3 and not name:find("ockbox")
+  if junk or quality == 0 then return "Junk, for a vendor" end
+  if (vendor or 0) == 0 or quality > 2 or IsRaidRecipe(quality, level, class, sub) then return nil end
+  -- Auctionator remembers what the vendors you've been to sell for gold and never run out of
+  local Sells = Auctionator.API.v1.GetVendorPriceByItemID
+  if Sells and Sells(CALLER, ns.ItemID(link)) then return "Vendors sell it too" end
+  if class == C.Consumable and COMMON[name:match("^Scroll of (%a+)")] then return "Common, for a vendor" end
+end
+
+local function FillText(fill)
+  if not fill.cost then return "Hard to fill, nobody sells what goes in it." end
+  local how = "Costs about the usual to fill"
+  if fill.lift > 1.2 then how = "Cheap to fill, so it sells for more" end
+  if fill.lift < 0.8 then how = "Expensive to fill, so it brings less" end
+  return ("%s: %d %s, %s."):format(how, fill.qty, fill.name, ns.Coins(fill.cost))
+end
+
+local function IsMaterial(class, reagent)
+  return class == C.Tradegoods or class == C.Reagent or class == C.Gem or reagent
+end
+
+-- 4 or 5 and why for what the guild needs, nil for the rest
+local function Needed(link)
+  local name, _, quality, level, minLevel, _, _, _, _, _, _, class, sub, _, _, _, reagent = C_Item.GetItemInfo(link)
+  local forRaiders = (minLevel or 0) >= RaidLevel()
+  local useful = Useful(name, class)
+  if useful then return 5, useful end
+  if ns.IsSpecial(link) then return 4, "Quest item, raid drop or key." end
+  if ns.VendorOnly(link) or ns.Fill(link) then return nil end
+  if class == C.Weapon or class == C.Armor then
+    if forRaiders and quality >= 4 then return 5, "Epic gear for raiders." end
+    if forRaiders and quality == 3 then return 4, "Rare gear at raid level." end
+  elseif class == C.Consumable then
+    if forRaiders then return 4, "Raid consumable." end
+  elseif class == C.ItemEnhancement then
+    if forRaiders or quality >= 3 then return 4, "Improves raid gear." end
+  elseif class == C.Recipe then
+    if IsRaidRecipe(quality, level, class, sub) then return 4, "Recipe for raid gear." end
+  elseif IsMaterial(class, reagent) then
+    if quality >= 3 and (level or 0) >= RaidLevel() then return 4, "Rare material for raid gear." end
+  end
+end
+
+-- 1 to 3 and why, for the rest
+local function Spare(link)
+  local _, _, quality, _, minLevel, _, _, _, _, _, _, class, sub, _, _, _, reagent = C_Item.GetItemInfo(link)
+  local fill = ns.Fill(link)
+  if fill then return 2, FillText(fill) end
+  if class == C.Weapon or class == C.Armor then
+    local users = CountUsers(minLevel or 0, class == C.Armor and sub >= 1 and sub <= 4 and sub)
+    local who = users == 0 and "Nobody" or users == 1 and "1 member" or users .. " members"
+    return users == 0 and 1 or users <= 3 and 2 or 3,
+      ("Not raid gear. %s near level %d could use it."):format(who, minLevel or 0)
+  end
+  if class == C.Consumable then return 2, "Not for raids." end
+  if class == C.ItemEnhancement then return 2, "Low-level gear upgrade." end
+  if class == C.Recipe then return quality >= 3 and 3 or 2, "Recipe, not for raids." end
+  if IsMaterial(class, reagent) then return 2, "Crafting material, not for raids." end
+  if class == C.Container then return 2, "Bag." end
+  return 1, "No raid use."
+end
+
+-- returns the score, why, and true for what the guild needs
+function ns.Rate(link, bankQty)
+  local _, _, quality, _, _, _, _, stack, _, _, _, class = C_Item.GetItemInfo(link)
+  if not quality then return nil, "Item is still loading." end
+  local score, why = Needed(link)
+  if score then return score, why, true end
+  local vendorOnly = ns.VendorOnly(link)
+  if vendorOnly then return 1, vendorOnly .. "." end
+  if quality == 1 and (class == C.Weapon or class == C.Armor) then return 1, "Plain white gear." end
+  score, why = Spare(link)
+  if (stack or 1) > 1 and bankQty >= stack * 3 then
+    score, why = math.max(1, score - 1), why .. (" The bank already has %d."):format(bankQty)
+  end
+  return score, why
+end
+
+function ns.Advice(raid, worth)
+  if raid then return "Reserve" end
+  local vendorPaysMore = worth.afterCut and worth.vendor > 0 and worth.vendor >= worth.afterCut
+  if worth.vendorOnly or vendorPaysMore then return "Vendor" end
+  if not worth.now then return "No price" end
+  if worth.usual and worth.now < worth.usual * 0.7 then return "Wait" end
+  return "Sell"
+end
+
+-- bait is a few units listed cheap, so you match them and the seller buys yours. the market goes by the
+-- first price with real quantity behind it, so skip what's below that. how much is in the settings
+local ENOUGH = 10 -- units on sale to judge by without any history
+
+-- rows = { { unit, qty, mine } }. returns the listing to go by (nil if it's all bait), the bait we skipped
+-- as { unit, qty } or "unsure" when there's too little to tell, and the listing after it
+function ns.RealPrice(link, rows)
+  table.sort(rows, function(a, b) return a.unit < b.unit end)
+  local cheapest, limits = rows[1], ns.db.settings.limits
+  if not ns.db.settings.ignoreBait or not cheapest or cheapest.mine then return cheapest end
+  local normal, others = ns.NormalPrice(link), 0
+  for _, r in ipairs(rows) do if not r.mine then others = others + r.qty end end
+
+  -- go up until there are more units than bait would have
+  local far = normal and normal * (1 - limits.baitNormal / 100)
+  local skipped, real = 0, nil
+  for _, r in ipairs(rows) do
+    local most = math.max(1, others * limits.baitShare / 100)
+    if normal and r.unit < far then most = math.max(most, math.min(limits.baitUnits, others / 3)) end
+    if r.mine or skipped + r.qty > most then real = r break end
+    skipped = skipped + r.qty
+  end
+  if skipped == 0 or not normal and not real then return cheapest end
+
+  local gap = 1 - limits.baitNext / 100
+  local nearNormal = normal and cheapest.unit >= (real and normal * gap or far)
+  local nearNext = real and cheapest.unit > real.unit * gap
+  if nearNormal or nearNext then return cheapest end
+  if not normal and others < ENOUGH then return cheapest, "unsure", real end
+  return real, { unit = cheapest.unit, qty = skipped }, real
+end
+
+-- what a search at the auction house showed. bait = the price of the bait, next = the one after it
+function ns.SawPrice(key, neutral, price, bait, next, rows)
+  if neutral == nil then return end
+  ns.db.houses[key] = ns.db.houses[key] or {}
+  local house = neutral and "neutral" or "faction"
+  ns.db.houses[key][house] = { price = price, t = time(), bait = bait, next = next, rows = rows }
+end
+
+local function LastSeen(key, neutral)
+  local seen = ns.db.houses[key]
+  return seen and seen[neutral and "neutral" or "faction"]
+end
+
+local function Units(n) return n < 10 and ("%.1f"):format(n) or ("%d"):format(n + 0.5) end
+
+-- the lowest price by the newest look since you listed it, as { price, from, t, bait }
+local function NewestPrice(auction, neutral, mine)
+  local newest
+  local function Saw(from, price, t, bait)
+    if price and price > 0 and t and t > (newest and newest.t or auction.t) then
+      newest = { price = price, from = from, t = t, bait = bait }
+    end
+  end
+  -- these two are a price without a quantity, so anything that low could be bait
+  local settings = ns.db.settings
+  local low = settings.ignoreBait and (ns.NormalPrice(auction.link) or 0) * (1 - settings.limits.baitNormal / 100) or 0
+  local market = ns.Market(auction.key, neutral)
+  if market and market.price then Saw("Blizzard", market.price, SweatyGuildAccountantFeed.t, market.price < low) end
+  -- Auctionator doesn't tell random bonuses apart
+  if not neutral and auction.scan and not auction.key:find("+", 1, true) then
+    Saw("Auctionator", auction.scan, auction.scanAt, auction.scan < low)
+  end
+  local seen = LastSeen(auction.key, neutral)
+  if seen then
+    -- a real listing below yours counts, whatever sits under it
+    local onlyBait = seen.bait and seen.next and seen.next >= mine
+    Saw("auction house", onlyBait and seen.bait or seen.price, seen.t, onlyBait or nil)
+  end
+  return newest
+end
+
+-- add units to a list of prices, cheapest first
+function ns.AddTier(tiers, unit, qty, mine)
+  local last = tiers[#tiers]
+  if last and last.unit == unit and last.mine == mine then last.qty = last.qty + qty
+  else tiers[#tiers + 1] = { unit = unit, qty = qty, mine = mine } end
+end
+
+local function UndercutLevel(cheaper, percent)
+  local limits = ns.db.settings.limits
+  if cheaper.bait then return "bait" end
+  if percent > limits.red then return "huge" end
+  if percent <= limits.green and (cheaper.chance or 1) >= limits.likely / 100 then return "small" end
+  return "real"
+end
+
+-- is somebody cheaper than this auction of yours? returns nil or { price, from, t, by = how far below yours,
+-- ahead = units that sell before yours, tiers = how many of those at each price, odds, chance, level }.
+-- level = "bait", "small" (you'll probably be fine), "real" or "huge".
+-- the second result is the newest look at the price, cheaper or not
+function ns.Undercut(auction)
+  local neutral, mine = auction.neutral or false, auction.unit
+  for _, a in ipairs(ns.db.auctions) do
+    local open = not a.ended and a.ends > time()
+    if open and a.key == auction.key and (a.neutral or false) == neutral then mine = math.min(mine, a.unit) end
+  end
+  local cheaper = NewestPrice(auction, neutral, mine)
+  if not cheaper or cheaper.price >= mine then return nil, cheaper end
+  cheaper.by, cheaper.ahead = mine - cheaper.price, 0
+  if cheaper.from == "auction house" then
+    cheaper.tiers = {}
+    for _, row in ipairs(LastSeen(auction.key, neutral).rows or {}) do
+      if row.unit < mine and not row.mine then
+        ns.AddTier(cheaper.tiers, row.unit, row.qty)
+        cheaper.ahead = cheaper.ahead + row.qty
+      end
+    end
+  else
+    local market = ns.Market(auction.key, neutral)
+    cheaper.ahead = market and market.listed or 0
+  end
+  cheaper.odds = ns.SellChance(auction, cheaper.ahead)
+  cheaper.chance = cheaper.odds and cheaper.odds.chance
+  cheaper.level = UndercutLevel(cheaper, cheaper.by / mine * 100)
+  return cheaper, cheaper
+end
+
+-- median hours your listings of this item took to sell, and how many did
+local function HoursToSell(key, neutral)
+  local took = {}
+  for _, o in ipairs(ns.db.outcomes) do
+    if o.key == key and o.result == "Sold" and (o.neutral or false) == neutral then took[#took + 1] = o.took / HOUR end
+  end
+  table.sort(took)
+  return took[math.floor((#took + 1) / 2)], #took
+end
+
+local MIN_SOLD = 3 -- of your own, when there's no sales data
+
+-- will an auction sell in the time it has left, with this many units going first? returns nil when there's too
+-- little to tell, or { chance (that all of it sells), some (that at least one does), ahead, perDay, from }
+function ns.SellChance(a, ahead)
+  local neutral, qty = a.neutral or false, ns.Remaining(a)
+  local left = math.max(0, a.ends - time()) / HOUR
+  local market = ns.Market(a.key, neutral)
+  local odds = { ahead = ahead }
+  if market and market.perHour then
+    odds.chance = 1 - math.exp(-left * market.perHour / math.max(1, ahead + qty))
+    odds.some = 1 - math.exp(-left * market.perHour / (ahead + 1))
+    odds.perDay = Units(market.perDay)
+    odds.from = ("%d hours of sales data"):format(market.hours)
+  else
+    -- your own sales went at the lowest price, so they say nothing once you're undercut
+    local hours, n = HoursToSell(a.key, neutral)
+    if ahead > 0 or n < MIN_SOLD then return nil end
+    odds.chance = 1 - math.exp(-left / math.max(0.1, hours))
+    odds.from = ("your last %d sales"):format(n)
+  end
+  -- how it ends is compared with the first guess, before the correction below
+  a.chance = a.chance or odds.chance
+  -- did more or less sell than we thought? starts out as if 5 went as expected
+  local sold, expected = 5, 5
+  for _, c in ipairs(ns.db.chances) do sold, expected = sold + (c.sold and 1 or 0), expected + c.chance end
+  local fix = sold / expected
+  odds.chance = math.min(0.99, odds.chance * fix)
+  odds.some = odds.some and math.max(odds.chance, math.min(0.99, odds.some * fix))
+  if #ns.db.chances > 0 then odds.from = ("%s and your last %d auctions"):format(odds.from, #ns.db.chances) end
+  return odds
+end
+
+-- should you cancel an undercut auction and list it again? the deposit is gone when you cancel and when it
+-- runs out, so what counts is the chance that it still sells
+function ns.RelistAdvice(a, qty, cheaper)
+  local price = math.max(1, math.floor(cheaper.price * (1 - ns.db.settings.undercut / 100)))
+  local net = math.floor(price * qty * (1 - ns.Cut(a.neutral)))
+  local vendor = ns.VendorPrice(a.link) * qty
+  local maySell = cheaper.level == "small" or (cheaper.chance or 0) >= ns.db.settings.limits.maybe / 100
+  local best = "relist"
+  if cheaper.level == "bait" then
+    best = "bait"
+  elseif maySell or a.ends - time() < 2 * HOUR then
+    best = "wait"
+  elseif net - a.deposit <= vendor then
+    best = "vendor"
+  end
+  return { price = price, net = net, vendor = vendor, best = best }
+end
+
+-- a sale refunds the deposit, so you only lose money on listings that don't sell. with a chance p to sell
+-- that's (1 - p) / p deposits on the way to a sale, and the listing time where that's cheapest wins
+local GUESS_SHARE = 0.7                -- how many listings sell at all, until we know
+local GUESS_STACK, GUESS_OTHER = 4, 24 -- hours to sell, until we know
+
+-- faction houses ask 2.5% of the vendor price per hour as a deposit, neutral ones five times that.
+-- nil when it's too little to tell
 function ns.IsNeutralDeposit(deposit, vendor, qty, hours)
   local faction = vendor * qty * hours * 0.025
   if faction < 2 or deposit <= 0 then return nil end
   return deposit > faction * 2.5
 end
 
+-- the share of your listings that sold: of this item, or of everything if that's too few
 local function Share(key, neutral)
   local function Count(match)
     local sold, all = 0, 0
@@ -444,27 +792,15 @@ local function Share(key, neutral)
   return math.max(0.2, math.min(0.95, sold / all))
 end
 
--- median hours your listings of this item took to sell, or nil, and how many did
-function ns.HoursToSell(key, neutral)
-  local took = {}
-  for _, o in ipairs(ns.db.outcomes) do
-    if o.key == key and o.result == "Sold" and (o.neutral or false) == neutral then took[#took + 1] = o.took / 3600 end
-  end
-  table.sort(took)
-  return took[math.floor((#took + 1) / 2)], #took
-end
-
-
--- deposits = { for 2h, 8h, 24h }, net = what the sale brings after the cut,
--- units = how many have to sell before all of yours are gone (the cheaper ones first).
--- returns the best choice (1 to 3), why, and { chance, lost } for each time
+-- deposits = one for each listing time, net = what the sale brings after the cut, units = how many have to sell
+-- before yours are gone. returns the best time (1 to 3), why, and { chance, lost } for each
 function ns.BestTime(key, commodity, neutral, deposits, net, units)
   neutral = neutral or false
-  local known, market = ns.HoursToSell(key, neutral), ns.Market(key, neutral)
+  local known, market = HoursToSell(key, neutral), ns.Market(key, neutral)
   local speed = market and market.perHour and units / market.perHour
   local hours = math.max(0.1, speed or known or (commodity and GUESS_STACK or GUESS_OTHER))
   local share, times, best = Share(key, neutral), {}, 1
-  for i, h in ipairs(TIMES) do
+  for i, h in ipairs(ns.TIMES) do
     local p = share * (1 - math.exp(-h / hours))
     local sold, all = ns.SoldWithin(key, h, neutral)
     if all >= 4 then p = (sold + 2 * p) / (all + 2) end
@@ -476,82 +812,121 @@ function ns.BestTime(key, commodity, neutral, deposits, net, units)
   for i = best + 1, 3 do
     if times[i].lost - times[cheapest].lost <= net * 0.01 then best = i end
   end
-  local why
-  if best ~= cheapest then why = "Small deposit, saves relisting."
-  elseif known and not speed then why = known < 1.5 and "Yours sell in about an hour."
-    or ("Yours sell in about %d hours."):format(math.floor(known + 0.5))
-  elseif speed and market.sold == 0 then why = "None sold lately."
+  local why = "A guess, none sold yet."
+  if best ~= cheapest then
+    why = "Small deposit, saves relisting."
+  elseif speed and market.sold == 0 then
+    why = "None sold lately."
   elseif speed then
     why = ("About %s sell per day."):format(Units(market.perDay))
     if speed > 24 and units > 1 then why = why .. " Consider listing fewer." end
-  else why = "A guess, none sold yet." end
+  elseif known then
+    why = known < 1.5 and "Yours sell in about an hour." or ("Yours sell in about %d hours."):format(known + 0.5)
+  end
   return best, why, times
 end
 
--- prices seen at each kind of auction house, from the searches when you sell
--- bait = the price of what we took for bait, next = the listing after it
-function ns.SawPrice(key, neutral, price, bait, next, rows)
-  if neutral == nil then return end
-  local seen = ns.db.houses[key] or {}
-  ns.db.houses[key] = seen
-  seen[neutral and "neutral" or "faction"] = { price = price, t = time(), bait = bait, next = next, rows = rows }
+-- listing qty of it for the best time: what a sale brings, the deposit, and { chance, lost } like above
+local function Listing(key, commodity, neutral, price, qty, vendor)
+  local deposits = {}
+  for i, h in ipairs(ns.TIMES) do deposits[i] = math.max(1, vendor * qty * h * 0.025 * (neutral and 5 or 1)) end
+  local net = price * qty * (1 - ns.Cut(neutral))
+  local best, _, times = ns.BestTime(key, commodity, neutral, deposits, net, qty)
+  return net, deposits[best], times[best]
 end
 
--- what qty of an item should bring at one kind of house by Blizzard's data: the
--- sale after the cut, minus the likely lost deposits. nil without a price there
+-- what qty of it should bring at one kind of house by Blizzard's data, minus the likely lost deposits
 local function Expected(key, neutral, qty, vendor)
   local market = ns.Market(key, neutral)
   if not market or not market.price then return nil end
-  local deposits = {}
-  for i, h in ipairs(TIMES) do deposits[i] = math.max(1, vendor * qty * h * 0.025 * (neutral and 5 or 1)) end
-  local net = market.price * qty * (1 - ns.Cut(neutral))
-  local best, _, times = ns.BestTime(key, false, neutral, deposits, net, qty)
-  return net - times[best].lost, market
+  local net, _, odds = Listing(key, false, neutral, market.price, qty, vendor)
+  return net - odds.lost, market
 end
 
--- going all the way to the neutral house has to be worth it: only stuff that really
--- sells there, for at least 10% and a gold more
+-- what all of it likely brings: you list it once, and a vendor gets it if it doesn't sell. so of two things with the
+-- same price, the one a vendor pays more for wins. nil when it's not for sale. the second result is the chance that
+-- it sells, if there are sales to tell
+local function Likely(item)
+  local worth, qty = item.worth, item.qty
+  if item.protected or not item.score or item.raid then return nil end
+  local vendor = worth.vendor * qty
+  if (worth.afterCut or 0) > worth.vendor then
+    local net, deposit, odds = Listing(item.key, ns.Stackable(item.link), false, worth.now, qty, worth.vendor)
+    local likely = odds.chance * net + (1 - odds.chance) * (vendor - deposit)
+    local market = ns.Market(item.key, false)
+    local known = market and market.perHour or HoursToSell(item.key, false)
+    if likely > vendor then return likely, known and odds.chance end
+  end
+  return vendor > 0 and vendor or nil
+end
+
+-- the stack rank of what to sell. what belongs at a vendor comes first, that's quick and sure money. then what the
+-- guild won't miss and what likely brings the most: each point of use counts four times as much, and a price that's low
+-- right now moves it down as much as it's low. crates and writs go up when they're cheap to fill. fills in item.likely,
+-- item.chance and item.rank
+local USE = 4
+function ns.Rank(items)
+  local ranked, points = {}, {}
+  for _, item in ipairs(items) do
+    item.likely, item.chance = Likely(item)
+    if item.likely then
+      local low = item.advice == "Wait" and item.worth.now / item.worth.usual or 1
+      local fill = ns.Fill(item.link)
+      points[item] = item.advice == "Vendor" and item.likely
+        or item.likely / USE ^ item.score * low * (fill and fill.lift or 1)
+      ranked[#ranked + 1] = item
+    end
+  end
+  table.sort(ranked, function(a, b)
+    if (a.advice == "Vendor") ~= (b.advice == "Vendor") then return a.advice == "Vendor" end
+    if points[a] ~= points[b] then return points[a] > points[b] end
+    return a.key < b.key
+  end)
+  for i, item in ipairs(ranked) do item.rank = i end
+end
+
+-- the neutral house is far away, so it has to pay at least 10% and a gold more
 local function WorthTheTrip(there, here) return there >= here * 1.1 and there - here >= 10000 end
 
--- for the tooltips, wherever you are. returns a sentence, or nil
+-- for the tooltips, wherever you are
 function ns.BetterAtNeutral(key, qty, vendor)
   local here = Expected(key, false, qty, vendor)
   local there, market = Expected(key, true, qty, vendor)
-  if here and there and market.hours >= 24 and market.perDay >= 1 and WorthTheTrip(there, here) then
-    return ("Neutral auction house: about %s more, %s sell per day."):format(ns.Coins(there - here), Units(market.perDay))
+  if here and there and SellsDaily(market) and WorthTheTrip(there, here) then
+    return ("Neutral auction house: about %s more, %s sell per day."):format(
+      ns.Coins(there - here), Units(market.perDay))
   end
 end
 
--- at an auction house: would the other kind pay more? score = net minus the likely
--- lost deposit here; lost is that deposit alone. returns a sentence, or nil
-function ns.OtherHouse(key, qty, neutral, score, lost, vendor)
+-- at an auction house: would the other kind pay more? here = what it brings here, without lost, the
+-- likely lost deposit
+function ns.OtherHouse(key, qty, neutral, here, lost, vendor)
   if neutral == nil then return nil end
   local there, market = Expected(key, not neutral, qty, vendor)
-  local proven = there and market.hours >= 24 and market.perDay >= 1
+  local proven = there and SellsDaily(market)
   if not there then
-    -- no data: use the last price we saw there ourselves
-    local seen = ns.db.houses[key]
-    seen = seen and seen[neutral and "faction" or "neutral"]
-    if not seen or seen.t < time() - 3 * 86400 then return nil end
+    local seen = LastSeen(key, not neutral)
+    if not seen or seen.t < time() - 3 * DAY then return nil end
     there = seen.price * qty * (1 - ns.Cut(not neutral)) - (neutral and lost / 5 or lost * 5)
-    proven = ns.HoursToSell(key, true)
+    proven = HoursToSell(key, true)
   end
-  local gain = ns.Coins(there - score)
+  local gain = ns.Coins(there - here)
   if neutral then
-    if there >= score then return ("About %s more at your faction's auction house."):format(gain) end
-  elseif proven and WorthTheTrip(there, score) then
+    if there >= here then return ("About %s more at your faction's auction house."):format(gain) end
+  elseif proven and WorthTheTrip(there, here) then
     return ("About %s more at the neutral auction house, but slower."):format(gain)
   end
 end
 
--- tooltip lines about both houses: { { "Your faction's house", "5s each, 40 sold per day" }, ... }
+-- tooltip lines: { { "Faction auction house", "5s each, 40 sold per day" }, ... }
 function ns.MarketLines(key)
   local lines = {}
-  for _, neutral in ipairs({ false, true }) do
-    local m = ns.Market(key, neutral)
+  for i, name in ipairs({ "Faction auction house", "Neutral auction house" }) do
+    local m = ns.Market(key, i == 2)
     if m then
-      lines[#lines + 1] = { neutral and "Neutral auction house" or "Faction auction house",
-        (m.price and ns.Coins(m.price) .. " each" or "none listed") .. ", " .. (m.perDay and Units(m.perDay) .. " sold per day" or "still counting sales") }
+      local price = m.price and ns.Coins(m.price) .. " each" or "none listed"
+      local sales = m.perDay and Units(m.perDay) .. " sold per day" or "still counting sales"
+      lines[#lines + 1] = { name, price .. ", " .. sales }
     end
   end
   return lines

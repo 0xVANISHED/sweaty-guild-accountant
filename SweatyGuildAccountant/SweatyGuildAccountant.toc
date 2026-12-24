@@ -7,20 +7,17 @@
 ## Group: SweatyGuildAccountant
 ## SavedVariables: SweatyGuildAccountantDB, SweatyGuildAccountantExport
 ## Dependencies: Auctionator
-## OptionalDeps: DaylightUI, SweatyGuildAccountant_Data
+## OptionalDeps: DaylightUI, WaylaidCost, SweatyGuildAccountant_Data
 ## IconTexture: Interface\AddOns\SweatyGuildAccountant\icon
 ## AddonCompartmentFunc: SweatyGuildAccountant_Toggle
 
 Core.lua
 Prices.lua
-Rating.lua
 Ledger.lua
 Bank.lua
 Sort.lua
 Auctions.lua
 Sell.lua
-Vendor.lua
 Report.lua
 Look.lua
-Media\accountant.lua
 UI.lua

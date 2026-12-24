@@ -1,4 +1,3 @@
-# push a tag like v0.9.0 and this tests it, zips it and puts it on github releases
 name: release
 on:
   push:

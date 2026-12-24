@@ -5,7 +5,6 @@
 # log out or /reload. they never get printed, or written anywhere else
 #   -Setup   run it now, then every 30 minutes
 #   -Remove  stop doing that, and delete the data
-# the working files live in your windows profile
 param(
   [switch]$Setup,
   [switch]$Remove,
@@ -34,14 +33,12 @@ function Write-Log([string]$text) {
   [IO.File]::WriteAllLines($LogFile, [string[]]($old + "$(Get-Date -Format 'yyyy-MM-dd HH:mm')  $text"), $utf8)
 }
 
-# the last line of each run also shows in the addon's settings
 function Write-Status([string]$text) {
   Write-Log $text
   $now = [long]([DateTime]::UtcNow - $epoch).TotalSeconds
   Write-Lines $StatusFile @("SweatyGuildAccountantFeedStatus = { t = $now, text = `"$($text -replace '[\\"\r\n]', ' ')`" }")
 }
 
-# what was typed in the addon's settings (the cog), from the account that saved last
 function Read-Settings {
   $file = Get-ChildItem -Path (Join-Path $WtfFolder 'Account') -Directory |
     ForEach-Object { Join-Path $_.FullName 'SavedVariables\SweatyGuildAccountant_Data.lua' } |
@@ -62,8 +59,7 @@ function Write-Lines([string]$path, $lines) {
   Move-Item -LiteralPath "$path.tmp" -Destination $path -Force
 }
 
-# the addon loads one of these copies when you ask for new data without a reload. they're
-# small addons of their own, made here out of this one's toc
+# the addon loads one of these copies when you ask for new data without a reload
 $Spares = 1..8 | ForEach-Object { Join-Path $DataFolder "..\SweatyGuildAccountant_Data$_" }
 
 function Copy-ToSpares {
@@ -100,7 +96,6 @@ function Read-Json([string]$json) {
   $reader.DeserializeObject($json)
 }
 
-# the listings and the time Blizzard made this copy, or nothing if there's no newer one
 function Get-Listings([string]$token, [string]$region, [string]$path, [long]$since) {
   $api = if ($ApiUrl) { $ApiUrl } else { "https://$region.api.blizzard.com" }
   $request = [Net.HttpWebRequest]::Create("$api/data/wow/ruleset/$path`?namespace=dynamic-forever-$region")
@@ -141,8 +136,8 @@ function Test-Expired([string]$timeLeft, [double]$gapHours) {
   }
 }
 
-# units sold per item between two copies. a smaller stack is a sale. a listing that
-# went away early sold if it was as cheap as anything left, and was cancelled if not
+# a smaller stack is a sale. a listing that went away early sold if it was as cheap as
+# anything left, and was cancelled if not
 function Get-Sold($before, $after, $cheapest, [double]$gapHours) {
   $sold = @{}
   foreach ($id in $before.Keys) {
@@ -308,7 +303,6 @@ catch { Write-Status "Failed: $($_.Exception.Message)" }
 try { Copy-ToSpares }
 catch { Write-Log "Copies: $($_.Exception.Message)" }
 
-# keep the spreadsheets in Documents up to date with the ledger the game last saved
 try { & (Join-Path $PSScriptRoot 'export-ledger.ps1') -Auto -WtfFolder $WtfFolder -MarkFile (Join-Path $StateFolder 'exported.txt') }
 catch { Write-Log "Spreadsheets: $($_.Exception.Message)" }
 

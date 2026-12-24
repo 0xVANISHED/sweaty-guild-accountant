@@ -1,20 +1,24 @@
--- how the window looks. if you run DaylightUI it gets drawn through their addon API,
--- so your font, accent and window style come along for the ride. if you don't (or you
--- typed /sweaty daylight off) you get the normal game look. UI.lua only draws with these
+-- how the window looks. if you run DaylightUI it's drawn through their addon API, so your font, accent and
+-- window style come along for the ride. if you don't, or picked "Original", you get the normal game look
 local _, ns = ...
 
-local Look = {}
+local Look = { ICON = "Interface\\AddOns\\SweatyGuildAccountant\\icon" }
 ns.Look = Look
 local D -- DaylightUI's API while we're drawing with it
 
--- called once, before the window is made
-function Look.Choose(allowed)
+-- nil if it isn't installed, or too old to draw with
+function Look.Daylight()
   local api = DaylightUI and DaylightUI.API
-  D = allowed and api and api.major == 1 and (api.minor or 0) >= 18 and api or nil
+  return api and api.major == 1 and (api.minor or 0) >= 18 and api or nil
+end
+
+-- called before the window is made
+function Look.Choose(allowed)
+  D = allowed and Look.Daylight() or nil
   return D ~= nil
 end
 
--- draw(...) in the game's look, for what sits in the game's own settings window
+-- draw(...) in the game's look, for the game's own settings window
 function Look.Plain(draw, ...)
   local daylight = D
   D = nil
@@ -23,15 +27,16 @@ function Look.Plain(draw, ...)
   return result
 end
 
--- kind = { game font, DaylightUI size, DaylightUI color }
+-- kind = { game font, DaylightUI size, DaylightUI color }. two sizes for the whole addon: big for the headline of a
+-- page, and one for everything else
 local TEXT = {
-  small = { "GameFontHighlightSmall", "small", "VALUE" }, body = { "GameFontHighlight", "body", "VALUE" },
-  row = { "GameFontHighlightMedium", "head", "VALUE" }, big = { "GameFontHighlightLarge", "title", "VALUE" },
-  header = { "GameFontNormalSmall", "small", "LABEL" }, label = { "GameFontNormal", "body", "LABEL" },
+  big = { "GameFontHighlightLarge", "title", "VALUE" },
+  body = { "GameFontHighlight", "body", "VALUE" },
+  label = { "GameFontNormal", "body", "LABEL" },
   off = { "GameFontDisable", "body", "OFF" },
 }
 function Look.Text(parent, kind)
-  local style = TEXT[kind or "small"]
+  local style = TEXT[kind or "body"]
   local t
   if D then
     t = D.Text(parent, style[2], "LEFT")
@@ -45,16 +50,17 @@ function Look.Text(parent, kind)
   return t
 end
 
-function Look.Button(parent, text, width, onClick, height)
+local TALL = 24 -- every button
+function Look.Button(parent, text, width, onClick)
   local b
   if D then
-    b = D.Button(parent, text, height or 22)
+    b = D.Button(parent, text, TALL)
     function b:SetText(words) self.text:SetText(words) end
   else
     b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
     b:SetText(text)
   end
-  b:SetSize(width, height or 20)
+  b:SetSize(width, TALL)
   b:SetScript("OnClick", onClick)
   return b
 end
@@ -63,17 +69,33 @@ function Look.Enable(b, on)
   on = on and true or false
   if b.enabledNow == on then return end -- leave it alone, you may be clicking it
   b.enabledNow = on
-  if D and b.SetOff then b.SetOff(not on) else b:SetEnabled(on and true or false) end
+  if D and b.SetOff then b.SetOff(not on) else b:SetEnabled(on) end
 end
 
--- the one button that matters most on a page
+-- as wide as its words
+function Look.Fit(b, words)
+  b:SetText(words)
+  b:SetWidth((D and b.text:GetUnboundedStringWidth() or b:GetTextWidth()) + 26)
+end
+
+-- the button that matters most on a page
 function Look.Main(b) if D and D.MainButton then D.MainButton(b, true) end end
 
--- one of a few choices: Look.Pick(b, true) shows it as the chosen one
+-- a red one. the game's own buttons already are
+function Look.Danger(b)
+  if not D then return end
+  local red = b:CreateTexture(nil, "BORDER")
+  red:SetPoint("TOPLEFT", 3, -3)
+  red:SetPoint("BOTTOMRIGHT", -3, 3)
+  red:SetColorTexture(0.75, 0.15, 0.12, 0.6)
+end
+
+-- one of a few choices. Look.Pick shows which one is on
 function Look.Choice(parent, text, width, onClick, isTab)
   if not D then return Look.Button(parent, text, width, onClick) end
   local b = isTab and D.Tab(parent, text) or D.Chip(parent, text)
-  b:SetWidth(width)
+  function b:SetText(words) self.text:SetText(words) end
+  b:SetSize(width, TALL)
   b:SetScript("OnClick", onClick)
   return b
 end
@@ -82,7 +104,6 @@ function Look.Pick(b, on)
   if D and b.Pick then b.Pick(on, true) elseif D and b.SetOn then b.SetOn(on) else b:SetEnabled(not on) end
 end
 
--- an on/off box. onToggle(on) runs on a click; Look.SetChecked fills it
 function Look.Check(parent, onToggle)
   local c
   if D then
@@ -103,11 +124,15 @@ function Look.SetChecked(c, on)
   if D then c.checked = on and true or false c.SetOn(c.checked) else c:SetChecked(on) end
 end
 
--- D wants onChange up front, so it goes in here
+-- DaylightUI wants onChange up front, so it goes in here
 local function Box(parent, width, onChange)
   local e
   if D then
-    e = D.Input(parent, onChange and { numeric = true, onChange = function(text) onChange(tonumber(text) or 0) end } or {})
+    local options = {}
+    if onChange then
+      options = { numeric = true, onChange = function(text) onChange(tonumber(text) or 0) end }
+    end
+    e = D.Input(parent, options)
     e:SetSize(width, 24)
   else
     e = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
@@ -118,7 +143,6 @@ local function Box(parent, width, onChange)
   return e
 end
 
--- a box for a whole number. onChange(number) runs whenever it changes
 function Look.Number(parent, width, onChange)
   local e = Box(parent, D and width + 10 or width, onChange)
   if not D then
@@ -129,10 +153,10 @@ function Look.Number(parent, width, onChange)
   return e
 end
 
--- a box for a key. it only ever shows the masked text from masked(). clicking it
--- empties it for a new key, invisible while typing; onSave(text) runs when you're done.
--- DON'T use EditBox:SetPassword in here. only the login screen gets to do that, and the
--- whole game crashed (build 71619) when this page opened with it
+-- a box for a key. it only ever shows what masked() returns. clicking it empties it for a new key, which stays
+-- invisible while you type, and onSave(text) runs when you're done.
+-- DON'T use EditBox:SetPassword in here. only the login screen gets to do that, and the whole game crashed
+-- (build 71619) when this page opened with it
 function Look.Secret(parent, width, masked, onSave)
   local e = Box(parent, width)
   local r, g, b = e:GetTextColor()
@@ -167,8 +191,7 @@ function Look.Secret(parent, width, masked, onSave)
   return e
 end
 
--- gold, silver and copper boxes. m.Fill(copper) sets them; onChange(copper) runs
--- when the player types something else
+-- gold, silver and copper boxes. onChange(copper) only runs for what you type, not for m.Fill(copper)
 function Look.Money(parent, onChange)
   local m
   if D then
@@ -200,7 +223,7 @@ function Look.Money(parent, onChange)
   return m
 end
 
--- a scrolling area. returns the scroll frame and a function to call after refilling
+-- returns the scroll frame, and a function to call after refilling it
 function Look.Scroll(parent)
   if not D then return CreateFrame("ScrollFrame", nil, parent, "UIPanelScrollFrameTemplate"), function() end end
   local scroll = CreateFrame("ScrollFrame", nil, parent)
@@ -212,6 +235,19 @@ end
 function Look.RGB(hex)
   local n = tonumber(hex, 16)
   return math.floor(n / 65536) / 255, math.floor(n / 256) % 256 / 255, n % 256 / 255
+end
+
+function Look.Accent()
+  if D then return D.Accent() end
+  return 1, 0.82, 0
+end
+
+-- the title of the column you sort by stands out
+function Look.Mark(text, on)
+  text.plain = text.plain or { text:GetTextColor() }
+  if not on then text:SetTextColor(unpack(text.plain))
+  elseif D then text:SetTextColor(D.Accent())
+  else text:SetTextColor(1, 1, 1) end
 end
 
 function Look.RowHighlight(row)
@@ -228,13 +264,13 @@ function Look.Line(parent)
   return line
 end
 
--- a large box of text to copy. returns the edit box
+-- a large box of text to copy
 function Look.TextBox(parent, width)
   local edit
   if D then
     local frame = CreateFrame("Frame", nil, parent)
-    frame:SetPoint("TOPLEFT", 4, -32)
-    frame:SetPoint("BOTTOMRIGHT", -4, 4)
+    frame:SetPoint("TOPLEFT", 0, -34)
+    frame:SetPoint("BOTTOMRIGHT", 0, 10)
     D.Skin(frame, { noBevel = true })
     local scroll, update = Look.Scroll(frame)
     scroll:SetPoint("TOPLEFT", 10, -8)
@@ -247,11 +283,11 @@ function Look.TextBox(parent, width)
     edit:SetScript("OnTextChanged", function() C_Timer.After(0, update) end)
   else
     local box = CreateFrame("ScrollFrame", nil, parent, "InputScrollFrameTemplate")
-    box:SetPoint("TOPLEFT", 6, -30)
-    box:SetPoint("BOTTOMRIGHT", -10, 6)
+    box:SetPoint("TOPLEFT", 6, -38)
+    box:SetPoint("BOTTOMRIGHT", -6, 12)
     if box.CharCount then box.CharCount:Hide() end
     edit = box.EditBox
-    edit:SetFontObject("ChatFontNormal")
+    edit:SetFontObject("GameFontHighlight")
   end
   edit:SetWidth(width)
   edit:SetMaxLetters(0)
@@ -259,7 +295,6 @@ function Look.TextBox(parent, width)
   return edit
 end
 
--- the settings cog
 function Look.Cog(parent, onClick)
   local b = CreateFrame("Button", nil, parent)
   b:SetSize(18, 18)
@@ -270,18 +305,38 @@ function Look.Cog(parent, onClick)
   return b
 end
 
+-- "Original" and "DaylightUI" next to the cog, only if you have it. onPick(true) means DaylightUI
+function Look.Switch(parent, onPick)
+  if not Look.Daylight() then return end
+  local now = D ~= nil
+  for i, name in ipairs({ "DaylightUI", "Original" }) do
+    local daylight = i == 1
+    local b = Look.Choice(parent, name, 84, function() if daylight ~= now then onPick(daylight) end end)
+    b:SetHeight(D and 20 or 18)
+    b:SetPoint("TOPRIGHT", (D and -62 or -56) - (i - 1) * 88, D and -8 or -3)
+    b:SetFrameLevel(parent:GetFrameLevel() + 10) -- above the title bar
+    Look.Pick(b, daylight == now)
+  end
+end
+
+local listening = false -- the window gets made again when you switch looks, this only once
 function Look.Window(name, titleText, width, height)
   local w = CreateFrame("Frame", name, UIParent, not D and "BasicFrameTemplateWithInset" or nil)
   w:SetSize(width, height)
   local title = Look.Text(w, D and "big" or "label")
   title:SetText(titleText)
+  local face, size = w:CreateTexture(nil, "OVERLAY"), D and 20 or 16
+  face:SetTexture(Look.ICON)
+  face:SetSize(size, size)
+  face:SetPoint("RIGHT", title, "LEFT", -6, 0)
   if D then
     D.Skin(w, { window = true })
-    title:SetPoint("TOPLEFT", 16, -10)
+    title:SetPoint("TOPLEFT", 42, -10)
     D.Close(w, function() w:Hide() end):SetPoint("TOPRIGHT", -8, -6)
-    D.On("StyleChanged", function() ns.Refresh() end, "SweatyGuildAccountant")
+    if not listening then D.On("StyleChanged", function() ns.Refresh() end, "SweatyGuildAccountant") end
+    listening = true
   else
-    title:SetPoint("TOP", 0, -5)
+    title:SetPoint("TOP", 11, -5)
   end
   return w
 end

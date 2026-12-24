@@ -119,7 +119,7 @@ try:
     assert (data / "Data.lua").read_text() == text
     print("ok    copies for the button, and leaves the data alone without a newer one")
 
-    # a made up ledger out of the lua tests, turned into spreadsheets
+    # the lua tests save a made up ledger where you tell them to
     subprocess.run([sys.executable, pathlib.Path(__file__).parent / "run.py", saved / "SweatyGuildAccountant.lua"], check=True, capture_output=True)
     out = root / "Documents"
     r = subprocess.run([pwsh, "-NoProfile", "-File", tools / "export-ledger.ps1", "-WtfFolder", root / "WTF", "-OutFolder", out], capture_output=True, text=True)
