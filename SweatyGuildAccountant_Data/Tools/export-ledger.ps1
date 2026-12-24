@@ -1,8 +1,6 @@
-# takes the ledger the game saved and makes real spreadsheets out of it, one for the guild and
-# one for you, plus the discord reports as text. it all goes to Documents\Sweaty Guild Accountant
-# -Auto is what the auction data helper uses every 30 minutes: it only does something when the
-# game saved something newer, and it keeps quiet about it
-# works with the powershell that comes with windows, nothing to install
+# makes spreadsheets and the discord reports out of the ledger the game saved
+#   -Auto  for the auction data helper: does nothing unless the game saved something newer
+# has to work with the powershell that comes with windows
 param(
   [string]$WtfFolder = (Join-Path $PSScriptRoot '..\..\..\..\WTF'),
   [string]$OutFolder = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Sweaty Guild Accountant'),

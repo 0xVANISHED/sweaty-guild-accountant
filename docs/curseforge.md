@@ -3,22 +3,30 @@ Sells guild bank items on the auction house, keeps the books, pays the guild bac
 **What it does**
 
 - tracks everything you take out of the guild bank to sell
-- lists it, or sells it to a vendor, whichever pays more
+- ranks what's best to sell: good money, little use to the guild
+- knows what raiders need, and never offers to sell it
+- lists it, or sells it to a vendor, whichever pays more. junk and what vendors sell anyway goes straight to a vendor
+- says how much less a vendor pays than the auction house, for everything in the bank
 - highlights undercut auctions, with a button to cancel and relist
 - skips bait prices
 - books sales, cuts, deposits and lost deposits from your mail
-- keeps your own auctions out of the guild's numbers
+- sells your own items too, and keeps them out of the guild's numbers
 - shows what you owe the guild, and pays it
-- writes a receipt for Discord: what sold, what's listed, who donated it
-- sorts the bank, one tab at a time, with a preview
+- writes a receipt for Discord: what sold, what's listed, what's in the bank, who donated it
+- has a leaderboard for Discord: whose items made the most, who gave the most
+- sorts the bank, one tab at a time. paint squares to say what goes where
+- keeps reserved squares out of selling and sorting
+- shows what each bank tab is worth, also the ones you can't take from
 - shows the last known bank inventory when you're somewhere else
 
 **How**
 
-1. Open the guild bank. Click Sell on an item. Putting it back undoes it.
+1. Open the guild bank. Click Grab 'n sell next to an item. Putting it back undoes it.
 2. Open the auction house. Click Sell all queued, then Post for each item.
 3. Open your mail. Sales are booked by themselves.
-4. Open the guild bank. Ledger > Pay the guild.
+4. Open the guild bank. Ledger > Pay the homies. If the guild owes you, it's Gimmie ma money.
+
+What we keep, vendor or call bait, all of it: https://github.com/0xVANISHED/sweaty-guild-accountant#general-opinions-and-rules
 
 Protected bank tabs are never touched. Pick them in the settings. A tab named "reserve" is protected from the start.
 
@@ -27,10 +35,11 @@ Protected bank tabs are never touched. Pick them in the settings. A tab named "r
 - Auctionator. Scan once so there are prices
 - a guild with a bank, and permission to withdraw
 - optional: DaylightUI, for its look
+- optional: WaylaidCost, to rank waylaid crates and writs by what they cost to fill
 
 **Commands**
 
 - /sweaty: open the window
-- /sweaty report today, week or all: Discord report
+- /sweaty report today, 24h, 48h, 72h, week, all or leaderboard: Discord report
 
 Source and issues: https://github.com/0xVANISHED/sweaty-guild-accountant

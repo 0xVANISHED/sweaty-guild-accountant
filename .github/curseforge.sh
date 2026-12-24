@@ -1,5 +1,4 @@
-# curseforge gets just the addon: no scripts, no gif
+# curseforge gets just the addon: no scripts
 set -e
-rm -r SweatyGuildAccountant_Data* SweatyGuildAccountant/Media
-sed -i '/^Media/d' SweatyGuildAccountant/SweatyGuildAccountant.toc
+rm -r SweatyGuildAccountant_Data*
 sed -i '/SweatyGuildAccountant_Data/d' .pkgmeta

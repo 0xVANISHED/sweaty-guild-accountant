@@ -1,36 +1,57 @@
 -- keeps an eye on the guild bank: what's in there, what you grab, what you put back
 local _, ns = ...
 
-local SLOTS = 98
+ns.ROWS, ns.COLUMNS = 7, 14 -- of a bank tab. slots count down a column first, then on to the next one
+ns.SLOTS = ns.ROWS * ns.COLUMNS
+local TABS = MAX_GUILDBANK_TABS or 8
+
 local BANKER = Enum.PlayerInteractionType.GuildBanker
 local isOpen, ready = false, false
 local bagBase, bankBase = {}, {} -- quantities already accounted for
-local protectedBase = {}         -- the part of bankBase in the protected tabs
-local expect = {}                -- [key] = units we asked the bank for
-local queue = {}                 -- stacks waiting to be moved
-local oneSided = {}              -- [key] = since when only one side has changed
-local settlePending, queueRunning = false, false
-local PATIENCE = 3               -- seconds the bags and the bank may be out of step
+local protectedBase = {} -- the part of bankBase in protected tabs and reserved squares
+local expect = {} -- [key] = units we asked the bank for
 
 function ns.AtBank() return isOpen end
 function ns.BankReady() return isOpen and ready end -- every tab has loaded
-function ns.Taking() return queueRunning end
 
--- guild.protected[tab] = true for the tabs we never touch. picked in the settings,
--- and a tab that gets the name "reserve" is protected from the start
-local function IsProtected(guild, tab)
-  return guild and guild.protected and guild.protected[tab] or false
+-- guild.protected[tab] = true for the tabs we never touch. picked in the settings, and a tab that gets the name
+-- "reserve" is protected from the start
+local function IsProtected(guild, tab) return guild and guild.protected[tab] or false end
+
+-- guild.paint[tab] = { [slot] = name }, painted on the Sort bank page: a kind of item that goes there first when
+-- sorting, or this for what the guild keeps: never sold, never sorted. a protected tab doesn't need any
+ns.RESERVED = "Reserved"
+local function Paint(guild, tab) return guild and not IsProtected(guild, tab) and guild.paint[tab] or {} end
+function ns.Paint(tab) return Paint(ns.Guild(), tab) end
+
+-- guild.strays[tab][slot] = { key, qty }: what was in a square when you reserved it. that's like any other item, so
+-- it can be sold and sorting moves it out. is there more of it now? then somebody added to it, and it stays
+local function IsStray(guild, tab, slot, key, qty)
+  local was = guild and guild.strays[tab] and guild.strays[tab][slot]
+  return was and was[1] == key and (qty or 1) <= was[2] or false
+end
+
+-- does the guild keep what's in this slot?
+local function IsKept(guild, tab, slot, key, qty)
+  return Paint(guild, tab)[slot] == ns.RESERVED and not IsStray(guild, tab, slot, key, qty)
+end
+function ns.IsKept(...) return IsKept(ns.Guild(), ...) end
+
+-- a stray that's gone is forgotten, so whatever goes in that slot next is there on purpose
+function ns.CheckStrays(tab)
+  local guild = ns.Guild()
+  local strays = guild and guild.strays[tab] or {}
+  for slot, was in pairs(strays) do
+    local icon, qty, _, link = ns.BankSlot(tab, slot)
+    if not icon or link and not IsStray(guild, tab, slot, ns.ItemKey(link), qty) then strays[slot] = nil
+    elseif link then was[2] = qty or 1 end
+  end
 end
 
 local function NoteTab(guild, tab, name)
-  if not name or name == "" then return end
-  guild.tabs = guild.tabs or {}
-  if guild.tabs[tab] == name then return end
+  if not name or name == "" or guild.tabs[tab] == name then return end
   guild.tabs[tab] = name
-  if name:lower():match("^%s*(.-)%s*$") == "reserve" then
-    guild.protected = guild.protected or {}
-    guild.protected[tab] = true
-  end
+  if name:lower():match("^%s*(.-)%s*$") == "reserve" then guild.protected[tab] = true end
 end
 
 local function Tabs(fn)
@@ -58,45 +79,99 @@ function ns.ProtectTab(tab, on)
   local guild, sorting = ns.Guild(), ns.Sorting()
   if not guild then return end
   if on and sorting and sorting.tab == tab then ns.StopSort("That tab is protected now, so sorting stopped.") end
-  guild.protected = guild.protected or {}
   guild.protected[tab] = on or nil
-  if guild.flipped then guild.flipped[tab] = nil end
   if ready then protectedBase = select(2, BankCounts()) end
   ns.ForgetDonors()
   ns.Changed()
 end
 
+local steps = {} -- [tab] = { { paint, strays } }, from before each thing you painted
+
+local function Repaint(guild, tab, paint, strays)
+  guild.paint[tab], guild.strays[tab] = paint, strays
+  if ready then protectedBase = select(2, BankCounts()) end
+  ns.Changed()
+end
+
+-- replace all the paint in a tab, true if that worked. same = still the same stroke or drag as last time, so one
+-- undo takes back all of it
+function ns.SetPaint(tab, paint, same)
+  local guild = ns.Guild()
+  if not guild or ns.Sorting() or IsProtected(guild, tab) then return end
+  steps[tab] = steps[tab] or {}
+  local last = steps[tab][#steps[tab]]
+  local was = same and last or { paint = CopyTable(Paint(guild, tab)), strays = CopyTable(guild.strays[tab] or {}) }
+  local strays = {}
+  for slot, name in pairs(paint) do
+    if name == ns.RESERVED and was.paint[slot] == name then
+      strays[slot] = was.strays[slot]
+    elseif name == ns.RESERVED then
+      local icon, qty, _, link = ns.BankSlot(tab, slot)
+      if icon and not link then return end -- still loading
+      strays[slot] = link and { ns.ItemKey(link), qty or 1 } or nil
+    end
+  end
+  if was ~= last then table.insert(steps[tab], was) end
+  Repaint(guild, tab, paint, strays)
+  return true
+end
+
+-- name = a kind of item or ns.RESERVED, nil takes the paint off
+function ns.PaintSlot(tab, slot, name, same)
+  local paint = CopyTable(ns.Paint(tab))
+  paint[slot] = name
+  return ns.SetPaint(tab, paint, same)
+end
+
+function ns.CanUndo(tab) return steps[tab] ~= nil and #steps[tab] > 0 end
+
+function ns.UndoPaint(tab)
+  local guild = ns.Guild()
+  if not guild or ns.Sorting() or IsProtected(guild, tab) or not ns.CanUndo(tab) then return end
+  local was = table.remove(steps[tab])
+  Repaint(guild, tab, was.paint, was.strays)
+end
+
+-- sorting moves things around, so what was in a square back then says nothing any more
+function ns.ForgetSteps(tab) steps[tab] = nil end
+
 -- the tabs of this guild's bank as last seen: { { tab, name, protected } }
 function ns.KnownTabs()
   local guild, list = ns.Guild(), {}
-  for tab = 1, MAX_GUILDBANK_TABS or 8 do
-    local name = guild and guild.tabs and guild.tabs[tab]
+  for tab = 1, TABS do
+    local name = guild and guild.tabs[tab]
     if name then list[#list + 1] = { tab = tab, name = name, protected = IsProtected(guild, tab) } end
   end
   return list
 end
 
--- guild.bank[tab] = { t, locked, items = { [slot] = { link, qty } } }: the bank as you last
--- saw it, to look at when you're somewhere else
+-- does your guild have a bank? the window only opens by itself if it does
+function ns.HasBank()
+  local guild = ns.Guild()
+  return guild ~= nil and (next(guild.tabs) ~= nil or (GetNumGuildBankTabs() or 0) > 0)
+end
+
+-- guild.bank[tab] = { t, locked, items = { [slot] = { link, qty } } }: the bank as you last saw it, to look at when
+-- you're somewhere else
 local function LastSeen(tab)
   local guild = ns.Guild()
-  return guild and guild.bank and guild.bank[tab]
+  return guild and guild.bank[tab]
 end
 
 -- when that was. nil if you're looking at the real thing, or never did
 function ns.LastLook()
   local guild, oldest = ns.Guild(), nil
   if ns.BankReady() or not guild then return nil end
-  for _, tab in pairs(guild.bank or {}) do oldest = math.min(oldest or tab.t, tab.t) end
+  for _, tab in pairs(guild.bank) do oldest = math.min(oldest or tab.t, tab.t) end
   return oldest
 end
 
--- fn(tab, name) for every tab: the real ones once they're loaded, before that the last look
+-- the real tabs once they're loaded, before that the last look
 local function EachTab(fn)
   if ns.BankReady() then return Tabs(fn) end
   local guild = ns.Guild()
-  for tab = 1, MAX_GUILDBANK_TABS or 8 do
-    if LastSeen(tab) then fn(tab, guild.tabs and guild.tabs[tab]) end
+  for tab = 1, TABS do
+    if LastSeen(tab) then fn(tab, guild.tabs[tab]) end
   end
 end
 
@@ -118,52 +193,45 @@ local function IsLocked(tab)
   return seen and seen.locked or false
 end
 
--- tabs start switched on, protected ones off. flipped are the ones you clicked. locked ones are always off
-local function IsShown(guild, tab)
-  if IsLocked(tab) then return false end
-  return (guild and guild.flipped and guild.flipped[tab] or false) == IsProtected(guild, tab)
-end
-
--- the tabs you can see, for the filter on the Guild bank page:
--- { { tab, name, protected, locked, shown } }. protected tabs are only ever shown to look at
+-- the tabs you can see: { { tab, name, protected, locked } }. protected and locked ones are only to look at
 function ns.BankTabs()
   local guild, list = ns.Guild(), {}
   EachTab(function(tab, name)
     list[#list + 1] = { tab = tab, name = name and name ~= "" and name or "Tab " .. tab,
-      protected = IsProtected(guild, tab), locked = IsLocked(tab), shown = IsShown(guild, tab) }
+      protected = IsProtected(guild, tab), locked = IsLocked(tab) }
   end)
   return list
 end
 
-function ns.ToggleTab(tab)
-  local guild = ns.Guild()
-  if not guild or IsLocked(tab) then return end
-  guild.flipped = guild.flipped or {}
-  guild.flipped[tab] = not guild.flipped[tab] or nil
-  ns.Changed()
+local function AddSlot(items, key, tab, slot)
+  local icon, qty, locked, link = ns.BankSlot(tab, slot)
+  local item = items[key]
+  if not item then
+    item = { key = key, link = link, qty = 0, icon = icon, stacks = {}, tabs = {}, made = {} }
+    items[key] = item
+  end
+  item.qty, item.tabs[tab] = item.qty + (qty or 1), true
+  local maker = ns.Maker(link)
+  if maker then item.made[maker] = (item.made[maker] or 0) + (qty or 1) end
+  if not locked then table.insert(item.stacks, { tab = tab, slot = slot, qty = qty or 1 }) end
 end
 
--- what can be sold: everything outside the protected tabs, grouped by item.
--- [key] = { key, link, qty, icon, stacks = {{tab, slot, qty}} }
--- with protected = true, only what is inside those. with shownOnly = true,
--- without the tabs filtered out on the Guild bank page
-function ns.ScanBank(protected, shownOnly)
+-- what can be sold: everything outside the protected tabs and reserved squares, or with protected = true only what is
+-- inside those. view = what the Guild bank page shows, a tab or "All". there, locked tabs count as protected
+-- [key] = { key, link, qty, icon, stacks = { { tab, slot, qty } }, tabs = { [tab] = true },
+--   made = { [guild member] = qty } }
+function ns.ScanBank(protected, view)
   local guild = ns.Guild()
+  protected = protected or false
   local items = {}
   EachTab(function(tab)
-    if IsProtected(guild, tab) ~= (protected or false) or shownOnly and not IsShown(guild, tab) then return end
-    for slot = 1, SLOTS do
-      local icon, qty, locked, link = ns.BankSlot(tab, slot)
+    if view and view ~= "All" and view ~= tab then return end
+    local whole = IsProtected(guild, tab) or view ~= nil and IsLocked(tab)
+    if whole ~= protected and (whole or not next(Paint(guild, tab))) then return end
+    for slot = 1, ns.SLOTS do
+      local _, qty, _, link = ns.BankSlot(tab, slot)
       local key = ns.ItemKey(link)
-      if key then
-        local item = items[key]
-        if not item then
-          item = { key = key, link = link, qty = 0, icon = icon, stacks = {} }
-          items[key] = item
-        end
-        item.qty = item.qty + (qty or 1)
-        if not locked then table.insert(item.stacks, { tab = tab, slot = slot, qty = qty or 1 }) end
-      end
+      if key and (whole or IsKept(guild, tab, slot, key, qty)) == protected then AddSlot(items, key, tab, slot) end
     end
   end)
   return items
@@ -177,76 +245,96 @@ function ns.BagCounts()
   return n, links
 end
 
--- a tab that's still loading looks empty too. so an empty one only counts once you've been
--- here for a bit, and not while the bank closes. until then we keep what we saw before
+-- a tab that's still loading looks empty too. so an empty one only counts once you've been here for a bit, and not
+-- while the bank closes. until then we keep what we saw before
 local SURE = 5 -- seconds after opening the bank
 local openedAt = 0
 local function Remember(closing)
   local guild = ns.Guild()
   if not guild or not ns.BankReady() then return end
-  local old, bank = guild.bank or {}, {}
+  local old, bank = guild.bank, {}
   Tabs(function(tab)
     local seen, loading = { t = time(), locked = IsLocked(tab), items = {} }, false
-    for slot = 1, SLOTS do
+    for slot = 1, ns.SLOTS do
       local icon, qty, _, link = ns.BankSlot(tab, slot)
       if link then seen.items[slot] = { link, qty or 1 } elseif icon then loading = true end
     end
     local wasEmpty = old[tab] and not next(old[tab].items)
     if not next(seen.items) and not wasEmpty and (closing or GetTime() - openedAt < SURE) then loading = true end
     if loading then bank[tab] = old[tab] else bank[tab] = seen end
+    if not loading then ns.CheckStrays(tab) end
   end)
   if next(bank) then guild.bank = bank end
 end
 
-local SettleSoon
+local PATIENCE = 3 -- seconds the bags and the bank may be out of step
+local oneSided = {} -- [key] = since when only one side has changed
 
--- compare bags and bank with the last known state. an item that left one and
--- arrived in the other was moved by you. if only one side changed for a few
--- seconds, it was something else (another member, food you ate): accept it
+-- units of an item went from the bank to your bags. supplies = how many of those are from a protected tab or a
+-- reserved square: not for sale
+local function TookOut(link, qty, supplies)
+  local rest = qty - supplies
+  if ns.db.settings.autoTag and rest > 0 then
+    ns.AddLot(link, rest)
+    ns.Print("%d x %s added to To sell.", rest, ns.Label(link))
+    rest = 0
+  end
+  ns.LogWithdrawal(link, rest)
+  ns.LogWithdrawal(link, supplies, true)
+end
+
+local function PutBack(key, qty)
+  local n = ns.ReturnToBank(key, qty)
+  if n > 0 then ns.Print("%d put back in the guild bank.", n) end
+  ns.ClearWithdrawal(key, qty - n, true)
+end
+
+-- an item that left one side and arrived on the other was moved by you, so it goes in the books. returns how many went
+-- to your bags, less than 0 if they went back. supplies = how many the protected tabs and reserved squares lost
+local function BookMove(key, link, dBag, dBank, supplies)
+  local n
+  if dBag > 0 and expect[key] then
+    n = math.min(dBag, expect[key])
+    expect[key] = expect[key] > n and expect[key] - n or nil
+    ns.AddLot(link, n)
+    return n
+  elseif dBag > 0 and dBank < 0 then
+    n = math.min(dBag, -dBank)
+    TookOut(link, n, math.min(n, math.max(0, supplies)))
+    return n
+  elseif dBag < 0 and dBank > 0 then
+    n = math.min(-dBag, dBank)
+    PutBack(key, n)
+    return -n
+  end
+  return 0
+end
+
+-- compare bags and bank with the last known state. if only one side changed for a few seconds, it wasn't you moving
+-- something (another member, food you ate): accept it
 local function Settle(closing)
   -- a stack on its way to another slot isn't a withdrawal. sorting asks for this when it's done
   if not isOpen or not ready or ns.Sorting() then return end
   local bags, links = ns.BagCounts()
   local bank, protected = BankCounts()
   local keys = {}
-  for _, t in ipairs({ bags, bank, bagBase, bankBase }) do for key in pairs(t) do keys[key] = true end end
+  for _, counts in ipairs({ bags, bank, bagBase, bankBase }) do for key in pairs(counts) do keys[key] = true end end
 
   for key in pairs(keys) do
     local bagBefore, bankBefore = bagBase[key] or 0, bankBase[key] or 0
     local dBag, dBank = (bags[key] or 0) - bagBefore, (bank[key] or 0) - bankBefore
-    local moved = 0
-    if dBag > 0 and expect[key] then
-      moved = math.min(dBag, expect[key])
-      expect[key] = expect[key] > moved and expect[key] - moved or nil
-      ns.AddLot(links[key], moved)
-    elseif dBag > 0 and dBank < 0 then
-      moved = math.min(dBag, -dBank)
-      -- raid supplies taken from a protected tab are not for sale
-      local supplies = math.min(moved, math.max(0, (protectedBase[key] or 0) - (protected[key] or 0)))
-      local rest = moved - supplies
-      if ns.db.settings.autoTag and rest > 0 then
-        ns.AddLot(links[key], rest)
-        ns.Print("%d x %s added to To sell.", rest, ns.Label(links[key]))
-        rest = 0
-      end
-      ns.LogWithdrawal(links[key], rest)
-      ns.LogWithdrawal(links[key], supplies, true)
-    elseif dBag < 0 and dBank > 0 then
-      moved = -math.min(-dBag, dBank)
-      local n = ns.ReturnToBank(key, -moved)
-      if n > 0 then ns.Print("%d put back in the guild bank.", n) end
-      ns.ClearWithdrawal(key, -moved - n, true)
-    end
+    local supplies = (protectedBase[key] or 0) - (protected[key] or 0)
+    local moved = BookMove(key, links[key], dBag, dBank, supplies)
     if moved ~= 0 then
-      bagBase[key], bankBase[key] = bagBefore + moved, bankBefore - moved
+      bagBase[key], bankBase[key], protectedBase[key] = bagBefore + moved, bankBefore - moved, protected[key]
       dBag, dBank = dBag - moved, dBank + moved
-      protectedBase[key] = protected[key]
     end
     if dBag == 0 and dBank == 0 then
       oneSided[key] = nil
+      protectedBase[key] = protected[key] -- somebody may have moved it to another slot
     elseif moved ~= 0 or not oneSided[key] then
       oneSided[key] = GetTime()
-      C_Timer.After(PATIENCE + 0.2, SettleSoon)
+      C_Timer.After(PATIENCE + 0.2, ns.CheckBank)
     elseif GetTime() - oneSided[key] >= PATIENCE and not expect[key] then
       bagBase[key], bankBase[key], protectedBase[key] = bags[key] or 0, bank[key] or 0, protected[key]
       oneSided[key] = nil
@@ -257,62 +345,66 @@ local function Settle(closing)
   ns.Changed()
 end
 
-function SettleSoon()
-  if settlePending or not isOpen then return end
-  settlePending = true
+local checking = false
+function ns.CheckBank()
+  if checking or not isOpen then return end
+  checking = true
   C_Timer.After(0.3, function()
-    settlePending = false
+    checking = false
     Settle()
   end)
 end
-ns.CheckBank = SettleSoon
 
-local function RunQueue()
-  if queueRunning then return end
-  queueRunning = true
-  local function Next()
-    local move = table.remove(queue, 1)
-    if not move or not isOpen then
-      queueRunning = false
-      wipe(queue)
-      return
-    end
-    -- someone else may have moved it since we looked
-    local _, qty, locked = GetGuildBankItemInfo(move.tab, move.slot)
-    if ns.ItemKey(GetGuildBankItemLink(move.tab, move.slot)) == move.key and qty == move.qty and not locked then
-      expect[move.key] = (expect[move.key] or 0) + move.qty
-      AutoStoreGuildBankItem(move.tab, move.slot)
-      C_Timer.After(0.6, function()
-        if isOpen then QueryGuildBankTab(move.tab) QueryGuildBankLog(move.tab) end
-      end)
-      C_Timer.After(6, function()
-        if expect[move.key] then
-          expect[move.key] = nil
-          ns.Print("%s didn't leave the bank. Bags full, or withdrawal limit?", ns.Label(move.link))
-        end
-      end)
-    end
-    C_Timer.After(0.8, Next)
+local queue = {} -- stacks to take out. the first one is on its way
+function ns.Taking() return #queue > 0 end
+
+local function TakeFirst()
+  if not isOpen then wipe(queue) end
+  local move = queue[1]
+  if not move then return end
+  -- someone else may have moved it since we looked
+  local _, qty, locked = GetGuildBankItemInfo(move.tab, move.slot)
+  if ns.ItemKey(GetGuildBankItemLink(move.tab, move.slot)) == move.key and qty == move.qty and not locked then
+    expect[move.key] = (expect[move.key] or 0) + move.qty
+    AutoStoreGuildBankItem(move.tab, move.slot)
+    C_Timer.After(0.6, function()
+      if isOpen then QueryGuildBankTab(move.tab) QueryGuildBankLog(move.tab) end
+    end)
+    C_Timer.After(6, function()
+      if expect[move.key] then
+        expect[move.key] = nil
+        ns.Print("%s didn't leave the bank. Bags full, or withdrawal limit?", ns.Label(move.link))
+      end
+    end)
   end
-  Next()
+  C_Timer.After(0.8, function()
+    table.remove(queue, 1)
+    TakeFirst()
+  end)
 end
 
--- take one stack, or every stack, and tag it for sale
+local function Queued(stack)
+  for _, move in ipairs(queue) do if move.tab == stack.tab and move.slot == stack.slot then return true end end
+  return false
+end
+
+-- take one stack, or every stack, and tag it for sale. item.view = just from that tab
 function ns.TakeToSell(item, all)
   if item.protected then return end
   if not isOpen or not ready then ns.Print("Open the guild bank first.") return end
   if ns.Sorting() then ns.Print("Still sorting the bank. Try again in a moment.") return end
-  local stacks = ns.ScanBank(false, true)[item.key]
-  stacks = stacks and stacks.stacks or {}
+  local found, stacks = ns.ScanBank(false, item.view or "All")[item.key], {}
+  for _, s in ipairs(found and found.stacks or {}) do if not Queued(s) then stacks[#stacks + 1] = s end end
+  if #stacks == 0 then return end
   table.sort(stacks, function(a, b) return a.qty > b.qty end)
-  if #queue > 0 or #stacks == 0 then return end
   local remaining = select(6, GetGuildBankTabInfo(stacks[1].tab))
   if remaining == 0 then ns.Print("No withdrawals left today for that tab.") return end
+  local idle = #queue == 0
   for i = 1, all and #stacks or 1 do
     local s = stacks[i]
     table.insert(queue, { tab = s.tab, slot = s.slot, qty = s.qty, key = item.key, link = item.link })
   end
-  RunQueue()
+  if idle then TakeFirst() end
 end
 
 -- for items already in your bags
@@ -327,15 +419,12 @@ function ns.TagFromBags(link, qty)
   ns.Print("%d x %s added to To sell.", qty, ns.Label(link))
 end
 
--- the bank's log
--- the game only keeps the last lines of each tab's log, so every visit copies the
--- new ones into the books:
--- guild.log[tab]  = { { t, kind, name, key, link, qty, from, to } }, oldest first
--- guild.moneyLog  = { { t, kind, name, amount } }, oldest first
--- guild.tabs[tab] = the tab's name
--- the log gives whole hours ("3 hours ago"), so t can be up to an hour late
+-- the game only keeps the last 25 lines of each tab's log, so the new ones get copied into the books all the time.
+-- it gives whole hours ("3 hours ago"), so t can be up to an hour late. both have the oldest first:
+-- guild.log[tab] = { { t, kind, name, key, link, qty, from, to } }
+-- guild.moneyLog = { { t, kind, name, amount } }
 local HOUR, DAY = 3600, 86400
-local MONEY_LOG = (MAX_GUILDBANK_TABS or 8) + 1
+local MONEY_LOG = TABS + 1
 
 local function Same(old, new)
   for _, field in ipairs({ "kind", "qty", "from", "to", "amount" }) do
@@ -347,22 +436,23 @@ local function Same(old, new)
   return math.abs(old.t - new.t) <= (time() - new.t > 25 * DAY and 4 * DAY or 2 * HOUR)
 end
 
--- add the lines of the game's log that we don't have yet: the end of what we
--- saved has to match the start of what the game shows now
+-- the end of what we saved has to match the start of what the game shows now. returns how many lines do
+local function Overlap(saved, lines)
+  for n = math.min(#lines, #saved), 1, -1 do
+    local i = 1
+    while i <= n and Same(saved[#saved - n + i], lines[i]) do i = i + 1 end
+    if i > n then return n end
+  end
+  return 0
+end
+
+-- add the lines of the game's log that we don't have yet
 local function Merge(saved, lines)
   local n = #lines
-  if n > 1 and lines[1].t > lines[n].t then
+  if lines[1].t > lines[n].t then
     for i = 1, math.floor(n / 2) do lines[i], lines[n + 1 - i] = lines[n + 1 - i], lines[i] end
   end
-  local overlap = 0
-  for k = math.min(n, #saved), 1, -1 do
-    local match = true
-    for i = 1, k do
-      if not Same(saved[#saved - k + i], lines[i]) then match = false break end
-    end
-    if match then overlap = k break end
-  end
-  local start = #saved - overlap
+  local start = #saved - Overlap(saved, lines)
   for i, line in ipairs(lines) do
     local old = saved[start + i]
     if old then
@@ -372,111 +462,173 @@ local function Merge(saved, lines)
       saved[start + i] = line
     end
   end
-  for i = #saved - 1, math.max(1, start), -1 do saved[i].t = math.min(saved[i].t, saved[i + 1].t) end
+  for i = #saved - 1, 1, -1 do saved[i].t = math.min(saved[i].t, saved[i + 1].t) end
 end
 
-local function Ago(year, month, day, hour)
-  return time() - ((year or 0) * 365 + (month or 0) * 30 + (day or 0)) * DAY - (hour or 0) * HOUR
+local function Age(year, month, day, hour)
+  return ((year or 0) * 365 + (month or 0) * 30 + (day or 0)) * DAY + (hour or 0) * HOUR
+end
+
+-- the same answer as last time has nothing new. it can also be hours old, and then its "3 hours ago" would look like
+-- new lines
+local seen = {} -- [saved] = the last answer
+local function Save(saved, lines)
+  local answer = {}
+  for i, line in ipairs(lines) do
+    local what = line.qty or line.amount or 0
+    answer[i] = table.concat({ line.kind, line.name or "", line.link or "", what, line.age }, "|")
+    line.t, line.age = time() - line.age, nil
+  end
+  answer = table.concat(answer, "\n")
+  if answer == "" or seen[saved] == answer then return false end
+  seen[saved] = answer
+  Merge(saved, lines)
+  return true
 end
 
 local donorCache
 function ns.ForgetDonors() donorCache = nil end
 
+-- away from the bank the game may not know the tabs
+local function LogTabs(guild, fn)
+  if isOpen then return Tabs(fn) end
+  for tab in pairs(guild.tabs) do fn(tab) end
+end
+
+local answered -- did the game send a log since we last asked
 local function ReadLog()
   local guild = ns.Guild()
-  if not guild or not isOpen then return end
-  guild.log, guild.moneyLog = guild.log or {}, guild.moneyLog or {}
-  Tabs(function(tab)
+  if not guild then return end
+  answered = true
+  local new = false
+  LogTabs(guild, function(tab)
     local lines = {}
     for i = 1, GetNumGuildBankTransactions(tab) or 0 do
       local kind, name, link, qty, from, to, year, month, day, hour = GetGuildBankTransaction(tab, i)
       if kind then
-        lines[#lines + 1] = { t = Ago(year, month, day, hour), kind = kind, name = name, key = ns.ItemKey(link), link = link,
-          qty = qty, from = from, to = to }
+        lines[#lines + 1] = { kind = kind, name = name, key = ns.ItemKey(link), link = link, qty = qty,
+          from = from, to = to, age = Age(year, month, day, hour) }
       end
     end
     guild.log[tab] = guild.log[tab] or {}
-    Merge(guild.log[tab], lines)
+    new = Save(guild.log[tab], lines) or new
   end)
   local lines = {}
   for i = 1, GetNumGuildBankMoneyTransactions() or 0 do
     local kind, name, amount, year, month, day, hour = GetGuildBankMoneyTransaction(i)
-    if kind then lines[#lines + 1] = { t = Ago(year, month, day, hour), kind = kind, name = name, amount = amount } end
+    if kind then
+      lines[#lines + 1] = { kind = kind, name = name, amount = amount, age = Age(year, month, day, hour) }
+    end
   end
-  Merge(guild.moneyLog, lines)
+  new = Save(guild.moneyLog, lines) or new
+  if not new then return end
   donorCache = nil
   ns.ResolveDonors()
   ns.Changed()
 end
 
--- replay the saved log to work out whose items are in the bank. what went in last
--- is taken to leave first. putting back what you took yourself makes you no donor:
--- it goes back under the name it had.
--- returns [key] = { { name, qty, t } }, newest last, and every withdrawal with whose
--- items they were: { { name, key, qty, t, donor } }
-local function Replay(guild)
-  local rows = {}
-  for tab, log in pairs(guild.log or {}) do
-    if not IsProtected(guild, tab) then
-      for i, r in ipairs(log) do
-        if r.key and (r.kind == "deposit" or r.kind == "withdraw") then rows[#rows + 1] = { r = r, tab = tab, i = i } end
+-- the lines of all the tabs in the order things happened. each tab has its own order, and the time tells which tab goes
+-- first
+local SAME = 10 -- seconds. lines this close can have come in together
+local function EachLine(logs)
+  local at = {} -- [tab] = its next line
+  for tab in pairs(logs) do at[tab] = 1 end
+
+  -- somebody carried it over from another tab, and that line just isn't up yet
+  local function Carried(r, tab)
+    if r.kind ~= "deposit" then return false end
+    for other, log in pairs(logs) do
+      for i = at[other], other ~= tab and #log or 0 do
+        local w = log[i]
+        if w.t > r.t + SAME then break end
+        if w.kind == "withdraw" and w.key == r.key and w.name == r.name then return true end
       end
     end
+    return false
   end
-  table.sort(rows, function(a, b)
-    if a.r.t ~= b.r.t then return a.r.t < b.r.t end
-    if a.tab ~= b.tab then return a.tab < b.tab end
-    return a.i < b.i
-  end)
-  local inBank, taken, withdrawals = {}, {}, {}
-  -- move up to n units from the end of one pile to another. returns what's left of n
-  local function Move(from, to, n)
+
+  return function()
+    local tab, first
+    for other, log in pairs(logs) do
+      local r = log[at[other]]
+      local t = r and r.t + (Carried(r, other) and SAME + 1 or 0)
+      if r and (not tab or t < first or t == first and other < tab) then tab, first = other, t end
+    end
+    if not tab then return nil end
+    at[tab] = at[tab] + 1
+    return logs[tab][at[tab] - 1], tab
+  end
+end
+
+local function Pile(piles, whose, key)
+  piles[whose] = piles[whose] or {}
+  piles[whose][key] = piles[whose][key] or {}
+  return piles[whose][key]
+end
+
+-- the name most units of a pile have, from its entry number first on. nil if that's nobody we know
+local function Most(pile, first)
+  local best, given = nil, {}
+  for i = first, #pile do
+    local name = pile[i].name or false
+    given[name] = (given[name] or 0) + pile[i].qty
+    if best == nil or given[name] > given[best] then best = name end
+  end
+  return best or nil
+end
+
+-- replay the saved log to work out whose items are in the bank. whoever puts something in first keeps the credit:
+-- taking it out and putting it back, in any tab, changes nothing. if you put back more than you took, the rest is
+-- yours. what went in last leaves first.
+-- returns [tab][key] = { { name, qty, t, n } }, newest last, where n counts up over all the tabs, every withdrawal
+-- with whose items they were: { { name, key, qty, t, donor } }, and what's still out: [who took it][key], like the
+-- first
+local function Replay(guild)
+  local inBank, taken, withdrawals, count = {}, {}, {}, 0
+  local function Put(pile, name, qty, t)
+    count = count + 1
+    pile[#pile + 1] = { name = name, qty = qty, t = t, n = count }
+  end
+  -- move the top n units of one pile to another. what isn't there is name's
+  local function Move(from, to, n, name, t)
     while n > 0 and #from > 0 do
       local top = from[#from]
       local part = math.min(n, top.qty)
-      to[#to + 1] = { name = top.name, qty = part, t = top.t }
+      Put(to, top.name, part, top.t)
       top.qty, n = top.qty - part, n - part
       if top.qty == 0 then from[#from] = nil end
     end
-    return n
+    if n > 0 then Put(to, name, n, t) end
   end
-  for _, row in ipairs(rows) do
-    local r = row.r
-    local who = r.name or ""
-    inBank[r.key] = inBank[r.key] or {}
-    taken[who] = taken[who] or {}
-    taken[who][r.key] = taken[who][r.key] or {}
-    local bank, hand, qty = inBank[r.key], taken[who][r.key], math.max(1, r.qty or 1)
-    if r.kind == "withdraw" then
-      local first = #hand + 1
-      local left = Move(bank, hand, qty)
-      if left > 0 then hand[#hand + 1] = { qty = left, t = r.t } end -- from before the log
-      local best, given = nil, {}
-      for i = first, #hand do
-        local name = hand[i].name or false
-        given[name] = (given[name] or 0) + hand[i].qty
-        if best == nil or given[name] > given[best] then best = name end
+  for r, tab in EachLine(guild.log) do
+    if r.key then
+      local bank, hand, qty = Pile(inBank, tab, r.key), Pile(taken, r.name or "", r.key), math.max(1, r.qty or 1)
+      if r.kind == "deposit" then
+        Move(hand, bank, qty, r.name, r.t)
+      elseif r.kind == "move" and r.from == tab and r.to then -- the other tab may show this line too
+        Move(bank, Pile(inBank, r.to, r.key), qty, nil, r.t)
+      elseif r.kind == "withdraw" then
+        local first = #hand + 1
+        Move(bank, hand, qty, nil, r.t) -- without a name it's from before the log
+        if not IsProtected(guild, tab) then
+          withdrawals[#withdrawals + 1] = { name = r.name, key = r.key, qty = qty, t = r.t, donor = Most(hand, first) }
+        end
       end
-      withdrawals[#withdrawals + 1] = { name = r.name, key = r.key, qty = qty, t = r.t, donor = best or nil }
-    else
-      local left = Move(hand, bank, qty)
-      if left > 0 then bank[#bank + 1] = { name = r.name, qty = left, t = r.t } end
     end
   end
-  return inBank, withdrawals
+  return inBank, withdrawals, taken
 end
 
 local function Cache(guild)
   if not donorCache or donorCache.guild ~= guild then
     donorCache = { guild = guild }
-    donorCache.items, donorCache.withdrawals = Replay(guild)
+    donorCache.items, donorCache.withdrawals, donorCache.taken = Replay(guild)
   end
   return donorCache
 end
 
--- who gave the items that were taken out in this batch, by its own lines in the log.
--- claim = { key, qty, t }. used marks lines that belong to another batch. returns
--- found, donor (nil when they went in before the oldest line)
+-- who gave the items that were taken out in this batch, by its own lines in the log. claim = { key, qty, t }.
+-- used marks lines that belong to another batch. returns found, donor (nil when they went in before the oldest line)
 local function FromLog(withdrawals, claim, used, orEarlier)
   local need, donor, most = claim.qty, nil, 0
   local found, earlier = false, nil
@@ -500,66 +652,79 @@ local function FromLog(withdrawals, claim, used, orEarlier)
   return found, donor
 end
 
--- fill in, or put right, the donor of everything you took out. the log line of a
--- withdrawal often comes in after the item, so this runs after every look at the log
-function ns.ResolveDonors()
-  local guild, guildKey = ns.Guild()
-  if not guild then return end
-  local withdrawals, used = Cache(guild).withdrawals, {}
-  local lots = {}
-  for _, list in ipairs({ guild.lots, guild.struck or {} }) do
-    for _, lot in ipairs(list) do lots[#lots + 1] = lot end
-  end
-  table.sort(lots, function(a, b) return a.id < b.id end)
-  for _, lot in ipairs(lots) do
-    lot.maker = lot.maker or ns.Maker(lot.link)
-    if lot.char == ns.Me() and not lot.donorSet then
-      local found, donor = FromLog(withdrawals, { key = lot.key, qty = lot.taken, t = lot.t }, used, true)
-      if found then ns.SetDonor(lot, donor) end
-    end
-  end
-  used = {}
-  for _, r in ipairs(ns.db.journal) do
-    if r.type == "Withdrawn" and r.guild == guildKey and r.char == ns.Me() then
-      local found, donor = FromLog(withdrawals, r, used)
-      if found then r.donor = donor end
-    end
-  end
-end
-
--- crafted items carry their maker's ID. returns the name if the game knows it
+-- crafted items carry their maker's ID. returns the maker's name if that's a guild member
 function ns.Maker(link)
   local id = link and link:match("Player%-%d+%-%x+")
   if not id then return nil end
   for i = 1, GetNumGuildMembers() or 0 do
     if select(17, GetGuildRosterInfo(i)) == id then return (GetGuildRosterInfo(i)) end
   end
-  local name = select(6, GetPlayerInfoByGUID(id))
+  local name = IsPlayerInGuildFromGUID(id) and select(6, GetPlayerInfoByGUID(id))
   return name and name ~= "" and name or nil
 end
 
--- who most likely gave the qty units of this item that are in the bank now.
--- returns { { name, qty, t } }, latest first; units nobody is known for have no name
-function ns.Donors(key, qty)
+-- fill in, or put right, the donor of everything you took out. the log line of a withdrawal often comes in after the
+-- item, so this runs after every look at the log. if a guild member made it, all the credit is theirs. what you set by
+-- hand always wins
+function ns.ResolveDonors()
+  local guild, guildKey = ns.Guild()
+  if not guild then return end
+  local withdrawals, used = Cache(guild).withdrawals, {}
+  local lots = {}
+  for _, list in ipairs({ guild.lots, guild.struck }) do
+    for _, lot in ipairs(list) do lots[#lots + 1] = lot end
+  end
+  table.sort(lots, function(a, b) return a.id < b.id end)
+  local told = {} -- [key] = the donor you set by hand, for when you put it back and take it out again
+  for _, lot in ipairs(lots) do
+    lot.madeBy = lot.madeBy or ns.Maker(lot.link) -- saved, they may leave the guild
+    local found, donor
+    if lot.char == ns.Me() then
+      found, donor = FromLog(withdrawals, { key = lot.key, qty = lot.taken, t = lot.t }, used, true)
+    end
+    if lot.donorSet then
+      told[lot.key] = lot.returned > 0 and lot.donor or nil
+    elseif lot.madeBy then
+      ns.SetDonor(lot, lot.madeBy)
+    elseif found then
+      ns.SetDonor(lot, donor or told[lot.key])
+    end
+  end
+  used = {}
+  for _, r in ipairs(ns.db.journal) do
+    if r.type == "Withdrawn" and r.guild == guildKey and r.char == ns.Me() then
+      local found, donor = FromLog(withdrawals, r, used)
+      r.madeBy = r.madeBy or ns.Maker(r.link)
+      if r.madeBy or found then r.donor = r.madeBy or donor end
+    end
+  end
+end
+
+-- who most likely gave the qty units of this item that are in the bank now, in these tabs or outside the protected
+-- ones: { { name, qty, t } }, latest first. no name for units we don't know, and no t for what a guild member made.
+-- made and tabs are from ns.ScanBank
+function ns.Donors(key, qty, made, tabs)
   local guild = ns.Guild()
   if not guild then return {} end
-  local list, byName, unknown = {}, {}, qty
-  local pile = Cache(guild).items[key]
-  for i = #(pile or {}), 1, -1 do
-    local part = pile[i]
-    local n = math.min(unknown, part.qty)
-    if n > 0 and part.name then
-      local entry = byName[part.name]
-      if not entry then
-        entry = { name = part.name, qty = 0, t = part.t }
-        byName[part.name] = entry
-        list[#list + 1] = entry
-      end
-      entry.qty = entry.qty + n
-      unknown = unknown - n
-    elseif n > 0 then
-      break -- this and everything below it is a guess
+  local list, byName, unknown, pile = {}, {}, qty, {}
+  local function Credit(name, n, t)
+    if not byName[name] then
+      byName[name] = { name = name, qty = 0, t = t }
+      list[#list + 1] = byName[name]
     end
+    byName[name].qty = byName[name].qty + n
+    unknown = unknown - n
+  end
+  for name, n in pairs(made or {}) do Credit(name, n) end
+  for tab, piles in pairs(Cache(guild).items) do
+    local counts = tabs and tabs[tab] or not tabs and not IsProtected(guild, tab)
+    for _, part in ipairs(counts and piles[key] or {}) do pile[#pile + 1] = part end
+  end
+  table.sort(pile, function(a, b) return a.n > b.n end)
+  for _, part in ipairs(pile) do
+    local n = math.min(unknown, part.qty)
+    if n > 0 and not part.name then break end -- this and everything older is a guess
+    if n > 0 then Credit(part.name, n, part.t) end
   end
   if unknown > 0 or #list == 0 then list[#list + 1] = { qty = unknown } end
   return list
@@ -572,22 +737,125 @@ function ns.MainDonor(key, qty)
   return best and best.name
 end
 
--- ask for the logs again now and then, so a long visit can't push lines out unseen
-local visit = 0
+-- every item in the tabs you can see, protected ones too: like ns.ScanBank, and { [tab] = true }
+local function EveryItem()
+  local items, tabs = {}, {}
+  EachTab(function(tab)
+    tabs[tab] = true
+    for slot = 1, ns.SLOTS do
+      local key = ns.ItemKey((select(4, ns.BankSlot(tab, slot))))
+      if key then AddSlot(items, key, tab, slot) end
+    end
+  end)
+  return items, tabs
+end
+
+-- [your character] = what it paid the guild back
+local function PaidBack(guildKey)
+  local paid = {}
+  for _, r in ipairs(ns.db.journal) do
+    if r.side == "guild" and r.guild == guildKey and r.char then paid[r.char] = (paid[r.char] or 0) + (r.paid or 0) end
+  end
+  return paid
+end
+
+-- [key] = units you took out to sell, sold ones too
+local function TakenToSell(guild)
+  local taken = {}
+  for _, list in ipairs({ guild.lots, guild.struck }) do
+    for _, lot in ipairs(list) do taken[lot.key] = (taken[lot.key] or 0) + lot.taken - lot.returned end
+  end
+  return taken
+end
+
+-- everything people gave and didn't take back: { [name] = { gold, items = { [link] = qty } } }, and since when we know.
+-- without what you took out to sell, that counts once it sells
+function ns.Gifts()
+  local guild, guildKey = ns.Guild()
+  local gifts, since = {}, time()
+  local function Gift(name)
+    name = ns.ShortName(name)
+    gifts[name] = gifts[name] or { gold = 0, items = {} }
+    return gifts[name]
+  end
+  local function Give(name, link, qty)
+    if not name then return end
+    local items = Gift(name).items
+    items[link] = (items[link] or 0) + qty
+  end
+  local paid = PaidBack(guildKey)
+  local function Mine(name) -- which of your characters is that?
+    for char in pairs(paid) do if ns.SamePerson(name, char) then return char end end
+  end
+
+  -- what's still in the bank
+  local items, tabs = EveryItem()
+  for key, item in pairs(items) do
+    for _, d in ipairs(ns.Donors(key, item.qty, item.made, tabs)) do Give(d.name, item.link, d.qty) end
+  end
+
+  -- what somebody else took out and kept
+  local links, selling = {}, TakenToSell(guild)
+  for _, log in pairs(guild.log) do
+    for _, r in ipairs(log) do
+      since = math.min(since, r.t)
+      if r.key then links[r.key] = r.link or links[r.key] or "item:" .. r.key:match("^%d+") end
+    end
+  end
+  for who, piles in pairs(Cache(guild).taken) do
+    for key, pile in pairs(piles) do
+      local skip = Mine(who) and selling[key] or 0
+      for i = #pile, 1, -1 do
+        local n = math.min(skip, pile[i].qty)
+        skip = skip - n
+        if pile[i].name ~= who then Give(pile[i].name, links[key], pile[i].qty - n) end
+      end
+    end
+  end
+
+  for _, r in ipairs(guild.moneyLog) do
+    since = math.min(since, r.t)
+    local sign = r.kind == "deposit" and 1 or r.kind == "withdraw" and -1
+    if r.name and sign then Gift(r.name).gold = Gift(r.name).gold + sign * r.amount end
+  end
+  for name, gift in pairs(gifts) do gift.gold = math.max(0, gift.gold - (paid[Mine(name)] or 0)) end
+  return gifts, since
+end
+
+-- often at the bank, where a few full bags can push 25 lines out in no time, and now and then away from it. if the
+-- game doesn't answer there, it isn't asked again until the next visit
+local round = 0
 local function AskForLogs(this)
-  if not isOpen or this ~= visit then return end
-  Tabs(function(tab) QueryGuildBankLog(tab) end)
-  QueryGuildBankLog(MONEY_LOG)
-  C_Timer.After(30, function() AskForLogs(this) end)
+  if this ~= round or not isOpen and not answered then return end
+  local guild = ns.Guild()
+  if guild then
+    answered = isOpen
+    LogTabs(guild, function(tab) QueryGuildBankLog(tab) end)
+    QueryGuildBankLog(MONEY_LOG)
+  end
+  C_Timer.After(isOpen and 5 or 300, function() AskForLogs(this) end)
+end
+
+local function StartAsking()
+  round, answered = round + 1, true
+  AskForLogs(round)
+end
+
+local poppedUp = false -- in this visit
+local function PopUp()
+  if poppedUp or not ns.HasBank() then return end
+  poppedUp = true
+  ns.ShowTab("bank")
 end
 
 local function SetBaseline()
   if not isOpen then return end
   ready = true
+  PopUp() -- on your first visit the game may not have known the tabs right away
   bagBase = ns.BagCounts()
   bankBase, protectedBase = BankCounts()
   Remember()
-  C_Timer.After(SURE, SettleSoon) -- for the tabs that really are empty
+  C_Timer.After(SURE, ns.CheckBank) -- for the tabs that really are empty
   ns.Changed()
 end
 
@@ -601,11 +869,11 @@ ns.On("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", function(kind)
     if tab ~= current then QueryGuildBankTab(tab) end
   end)
   QueryGuildBankTab(current)
-  visit = visit + 1
-  AskForLogs(visit)
+  StartAsking()
   C_GuildInfo.GuildRoster()
   C_Timer.After(1.5, SetBaseline) -- tabs arrive one by one
-  ns.ShowTab("bank")
+  poppedUp = false
+  PopUp()
 end)
 
 ns.On("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", function(kind)
@@ -616,32 +884,52 @@ ns.On("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", function(kind)
   ns.Changed()
 end)
 
-ns.On("GUILDBANKBAGSLOTS_CHANGED", SettleSoon)
-ns.On("BAG_UPDATE_DELAYED", SettleSoon)
+ns.On("GUILDBANKBAGSLOTS_CHANGED", ns.CheckBank)
+ns.On("BAG_UPDATE_DELAYED", ns.CheckBank)
 ns.On("GUILDBANKLOG_UPDATE", ReadLog)
+ns.On("PLAYER_LOGIN", function()
+  C_GuildInfo.GuildRoster()
+  C_Timer.After(10, function() ns.ResolveDonors() StartAsking() end)
+end)
 
--- put what the guild is owed into the bank. booked once the gold has left you
-local paying
-function ns.PayGuild()
+-- the most gold the bank would give you now. a limit below 0 means there's none
+local function MostGold()
+  if not CanWithdrawGuildBankMoney() then return 0 end
+  local limit, gold = GetGuildBankWithdrawMoney(), GetGuildBankMoney()
+  return limit < 0 and gold or math.min(limit, gold)
+end
+
+-- pay the guild what you owe it, or take out what it owes you, as far as the bank lets you. booked once the gold
+-- has moved
+local moving
+function ns.SettleUp()
+  if moving then return end
   local amount = ns.OwedToGuild()
   if not isOpen then ns.Print("Open the guild bank first.") return end
-  if amount <= 0 then ns.Print("Nothing owed.") return end
-  if GetMoney() < amount then ns.Print("You owe %s but only have %s on you.", ns.Coins(amount), ns.Coins(GetMoney())) return end
-  if paying then return end
-  paying = { amount = amount, before = GetMoney() }
-  DepositGuildBankMoney(amount)
+  if amount == 0 then ns.Print("Nothing owed.") return end
+  if GetMoney() < amount then
+    ns.Print("You owe %s but only have %s on you.", ns.Coins(amount), ns.Coins(GetMoney()))
+    return
+  end
+  if amount < 0 then
+    amount = math.max(amount, -MostGold())
+    if amount == 0 then ns.Print("The bank is out of gold, or your rank can't take any more.") return end
+  end
+  local this = { amount = amount, after = GetMoney() - amount }
+  moving = this
+  if amount > 0 then DepositGuildBankMoney(amount) else WithdrawGuildBankMoney(-amount) end
   C_Timer.After(5, function()
-    if paying then
-      paying = nil
-      ns.Print("The deposit didn't go through. Nothing was recorded.")
+    if moving == this then
+      moving = nil
+      ns.Print("The gold didn't move. Nothing was recorded.")
     end
   end)
 end
 
 ns.On("PLAYER_MONEY", function()
-  if paying and GetMoney() == paying.before - paying.amount then
-    local amount = paying.amount
-    paying = nil
+  if moving and GetMoney() == moving.after then
+    local amount = moving.amount
+    moving = nil
     ns.RecordPayment(amount)
   end
 end)

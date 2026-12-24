@@ -1,15 +1,19 @@
 -- a tiny fake wow, just enough game to run the addon without the game
-local W = { now = 1766000000, bags = {}, bank = {}, inbox = {}, money = 1000000, events = {}, timers = {}, prints = {}, roster = {} }
+local W = { now = 1766000000, bags = {}, bank = {}, inbox = {}, money = 1000000, events = {}, timers = {}, prints = {},
+  roster = {} }
 GetTime = function() return W.now end
 time = function(t) if t then return os.time(t) end return W.now end
 date = function(f, t) return os.date(f, t or W.now) end
 wipe = function(t) for k in pairs(t) do t[k] = nil end return t end
+tContains = function(t, x) for _, v in ipairs(t) do if v == x then return true end end return false end
 tinsert = table.insert
 print = function(s) table.insert(W.prints, s) end
-Enum = { ItemClass = { Consumable = 0, Container = 1, Weapon = 2, Gem = 3, Armor = 4, Reagent = 5, Projectile = 6, Tradegoods = 7, ItemEnhancement = 8, Recipe = 9, Quiver = 11, Questitem = 12, Key = 13 },
+Enum = { ItemClass = { Consumable = 0, Container = 1, Weapon = 2, Gem = 3, Armor = 4, Reagent = 5, Projectile = 6,
+  Tradegoods = 7, ItemEnhancement = 8, Recipe = 9, Quiver = 11, Questitem = 12, Key = 13, Miscellaneous = 15 },
   PlayerInteractionType = { GuildBanker = 10, Auctioneer = 21 },
   ItemCommodityStatus = { Unknown = 0, Item = 1, Commodity = 2 }, AuctionStatus = { Active = 0, Sold = 1 },
-  AuctionHouseSortOrder = { Price = 0, Buyout = 4 }, AuctionHouseNotification = { AuctionSold = 4, AuctionExpired = 5 } }
+  AuctionHouseSortOrder = { Price = 0, Buyout = 4 },
+    AuctionHouseNotification = { AuctionSold = 4, AuctionExpired = 5 } }
 hooksecurefunc = function(t, name, fn)
   if type(t) == "string" then t, name, fn = _G, t, name end
   local old = t[name]
@@ -26,12 +30,41 @@ local function Widget(kind)
   end
   function m:GetHighlightTexture() return Widget("Texture") end
   function m:RegisterEvent(e) W.events[e] = W.events[e] or {} table.insert(W.events[e], self) end
-  function m:CreateFontString() local t = Widget("FontString") table.insert(W.texts, t) return t end
-  function m:CreateTexture() return Widget("Texture") end
+  function m:CreateFontString(_, _, font)
+    local t = Widget("FontString")
+    t.parent, t.font = self, font
+    table.insert(W.texts, t)
+    return t
+  end
+  function m:CreateTexture()
+    local t = Widget("Texture")
+    t.parent = self
+    table.insert(W.textures, t)
+    return t
+  end
   function m:SetPassword() error("this crashes the real game") end
   function m:GetFrameLevel() return 1 end
+  function m:GetEffectiveScale() return 1 end
+  function m:GetLeft() return 0 end
+  function m:GetTop() return 0 end
   function m:SetText(t) self.text = t end
-  function m:SetColorTexture(...) self.color = { ... } end
+  function m:SetPoint(...) self.point = { ... } end
+  function m:SetSize(w, h) self.w, self.h = w, h end
+  function m:SetWidth(w) self.w = w end
+  function m:SetHeight(h) self.h = h end
+  function m:GetUnboundedStringWidth() -- 6 for each letter, 12 for a picture
+    local text = tostring(self.text or "")
+    for _, code in ipairs({ "|c%x%x%x%x%x%x%x%x", "|cn.-:", "|H.-|h", "|[hr]" }) do text = text:gsub(code, "") end
+    return #text:gsub("|T.-|t", "**"):gsub("|A.-|a", "**") * 6
+  end
+  m.GetStringWidth, m.GetTextWidth = m.GetUnboundedStringWidth, m.GetUnboundedStringWidth
+  function m:GetWidth() return self.w or 0 end
+  function m:SetTexture(file) self.texture = file end
+  function m:SetAlpha(a) self.alpha = a end
+  function m:SetColorTexture(...)
+    for i = 1, 4 do local c = select(i, ...) assert(type(c) == "number" or i == 4 and c == nil, "not a color") end
+    self.color = { ... }
+  end
   function m:GetText() return self.text end
   function m:Show() self.shown = true end
   function m:Hide() self.shown = false end
@@ -41,16 +74,18 @@ local function Widget(kind)
   function m:SetChecked(v) self.checked = v and true or false end
   function m:GetChecked() return self.checked end
   function m:GetNumber() return tonumber(self.text) or 0 end
-  function m:Click() if self.enabled == false then error("clicked a disabled button") end self.scripts.OnClick(self, "LeftButton") end
+  function m:Click()
+    if self.enabled == false then error("clicked a disabled button") end self.scripts.OnClick(self, "LeftButton")
+  end
   return setmetatable(w, { __index = function(_, k)
     if m[k] then return m[k] end
     if k ~= "CharCount" and k:match("^%u%l+%u") or k == "GetPoint" or k == "Raise" then return function() end end
   end })
 end
-W.frames, W.texts = {}, {}
+W.frames, W.texts, W.textures = {}, {}, {}
 CreateFrame = function(kind, name, parent, template)
   local w = Widget(kind)
-  w.parent = parent
+  w.parent, w.template = parent, template
   if template == "InputScrollFrameTemplate" then w.EditBox = Widget("EditBox") W.editbox = w.EditBox end
   if name then _G[name] = w end
   if template == 'MoneyInputFrameTemplate' then w.copper = 0 end
@@ -58,20 +93,25 @@ CreateFrame = function(kind, name, parent, template)
   return w
 end
 UIParent, GameTooltip, UISpecialFrames, SlashCmdList = Widget(), Widget(), {}, {}
+function UIParent:GetWidth() return 1366 end
 Minimap = Widget()
 function Minimap:GetWidth() return 140 end
 function Minimap:GetCenter() return 0, 0 end
 function Minimap:GetEffectiveScale() return 1 end
 W.auctionator = { API = { v1 = { -- installed, but never scanned
-  GetAuctionPriceByItemLink = function() end, GetAuctionAgeByItemLink = function() end, RegisterForDBUpdate = function() end,
+  GetAuctionPriceByItemLink = function() end, GetAuctionAgeByItemLink = function() end,
+    RegisterForDBUpdate = function() end,
 } } }
 Auctionator = W.auctionator
-GetCursorPosition = function() return unpack(W.cursor) end
+GetCursorPosition = function() return unpack(W.mouse or W.cursor) end
+IsMouseButtonDown = function() return W.mouse ~= nil end
 GameTooltip_Hide = function() end
 ReloadUI = function() W.reloaded = true end
-C_AddOns = { IsAddOnLoaded = function(n) return not W.alone and not (W.spares and W.spares[n]) end, DoesAddOnExist = function(n) return W.spares and W.spares[n] ~= nil or false end,
+C_AddOns = { IsAddOnLoaded = function(n) return not W.alone and not (W.spares and W.spares[n]) end,
+  DoesAddOnExist = function(n) return W.spares and W.spares[n] ~= nil or false end,
   LoadAddOn = function(n) W.spares[n] = false if W.fetched then W.fetched() end return true end }
 IsShiftKeyDown = function() return W.shift end
+IsModifiedClick = function() return W.shift end
 HandleModifiedItemClick = function() end
 C_Timer = { After = function(s, f) table.insert(W.timers, { at = W.now + s, f = f }) end }
 function W.Advance(seconds)
@@ -98,22 +138,31 @@ GetRealZoneText = function() return "Orgrimmar" end
 GetMoney = function() return W.money end
 GetMaxLevelForPlayerExpansion = function() return 60 end
 GetNumGuildMembers = function() return #W.roster end
-GetGuildRosterInfo = function(i) local r = W.roster[i] return r[1], "", 1, r[2], "", "", "", "", true, 0, r[3], 0, 0, false, false, 0, r[4] end
+GetGuildRosterInfo = function(i) local r = W.roster[i] return r[1], "", 1, r[2], "", "", "", "", true, 0, r[3], 0, 0,
+  false, false, 0, r[4] end
 GetPlayerInfoByGUID = function() end
+IsPlayerInGuildFromGUID = function(id) for _, r in ipairs(W.roster) do if r[4] == id then return true end end return false end
 C_GuildInfo = { GuildRoster = function() end }
 
 -- items: W.items[id] = { name, quality, minLevel, stack, vendor, class, sub, itemLevel, slot, bind }
 W.items = {}
-function W.Link(id) return ("|cnIQ1:|Hitem:%d::::::::38:1485:::::::::|h[%s]|h|r"):format(id, W.items[id][1]) end
+-- by = the ID of who crafted it
+function W.Link(id, by)
+  local item = W.items[id]
+  return ("|cnIQ1:|Hitem:%d::::::::38:1485::::::::%s:|h[%s]|h|r"):format(id, by or "", item.loading and "" or item[1])
+end
 local function Item(link) return W.items[tonumber(link) or tonumber(tostring(link):match("item:(%d+)"))] end
 C_Item = {
   GetItemInfo = function(link)
+    assert(link, "Usage: GetItemInfo(item)")
     local i = Item(link)
     if not i or i.loading then return end
     if type(link) == "string" then link = link:gsub("%[%]", "[" .. i[1] .. "]") end
-    return i[1], link, i[2], i[8] or 1, i[3], "", "", i[4], i[9] or "", i[11] or 134400, i[5], i[6], i[7], i[10] or 2, 0, nil, i[6] == 7
+    return i[1], link, i[2], i[8] or 1, i[3], "", "", i[4], i[9] or "", i[11] or 134400, i[5], i[6], i[7], i[10] or 2,
+      0, nil, i[6] == 7
   end,
   GetItemInfoInstant = function(link) -- never has to load
+    assert(link, "Usage: GetItemInfoInstant(item)")
     local i = Item(link)
     return tonumber(link:match("item:(%d+)")), "", "", i[9] or "", i[11] or 134400, i[6], i[7]
   end,
@@ -124,13 +173,14 @@ C_Item = {
 }
 C_Container = {
   GetContainerNumSlots = function(bag) return bag == 0 and 30 or 0 end,
-  GetContainerItemInfo = function(_, slot) local s = W.bags[slot] return s and { hyperlink = W.Link(s.id), stackCount = s.qty } end,
+  GetContainerItemInfo = function(_, slot)
+    local s = W.bags[slot]
+    return s and { hyperlink = W.Link(s.id, s.by), stackCount = s.qty, isBound = s.bound or false }
+  end,
   UseContainerItem = function(_, slot) W.SellSlot(slot) end,
   SplitContainerItem = function(_, slot, n) W.cursor = { slot = slot, qty = n } end,
-  GetContainerItemLink = function(_, slot) local s = W.bags[slot] return s and W.Link(s.id) end,
+  GetContainerItemLink = function(_, slot) local s = W.bags[slot] return s and W.Link(s.id, s.by) end,
 }
-
--- merchant
 W.buyback = {}
 function W.SellSlot(slot, n)
   if W.merchantRefuses then return end
@@ -141,19 +191,27 @@ function W.SellSlot(slot, n)
     W.money = W.money + W.items[s.id][5] * n
     s.qty = s.qty - n
     if s.qty == 0 then W.bags[slot] = nil end
-    W.Fire("BAG_UPDATE_DELAYED")
+    if #W.buyback > 12 then table.remove(W.buyback, 1) end
+    W.Fire("BAG_UPDATE_DELAYED") W.Fire("MERCHANT_UPDATE")
   end)
 end
-CursorHasItem = function() return W.cursor ~= nil and not W.cursor.tab end -- blind to guild bank items, like the real one
+-- blind to guild bank items, like the real one
+CursorHasItem = function() return W.cursor ~= nil and not W.cursor.tab end
 GetCursorInfo = function() if W.cursor then return "item" end end
 ClearCursor = function()
   local c = W.cursor
   W.cursor = nil
   if not c or not c.item or c.taken then return end
-  if W.limit and W.limit.unlock then C_Timer.After(W.limit.unlock, function() c.item.locked = nil end) else c.item.locked = nil end
+  if W.limit and W.limit.unlock then C_Timer.After(W.limit.unlock,
+    function() c.item.locked = nil end) else c.item.locked = nil end
 end
 DeleteCursorItem = function() error("the addon never deletes anything") end
 SellCursorItem = function() W.SellSlot(W.cursor.slot, W.cursor.qty) W.cursor = nil end
+-- the game's own button. addons can't see what it sells
+C_MerchantFrame = { SellAllJunkItems = function()
+  for slot = 1, 30 do if W.bags[slot] and W.items[W.bags[slot].id][2] == 0 then W.SellSlot(slot) end end
+end }
+GetNumBuybackItems = function() return #W.buyback end
 GetBuybackItemLink = function(i) return W.buyback[i] and W.Link(W.buyback[i].id) end
 GetBuybackItemInfo = function(i) return "x", 1, 1, W.buyback[i].qty end
 BuybackItem = function(i)
@@ -164,9 +222,7 @@ BuybackItem = function(i)
     W.Fire("BAG_UPDATE_DELAYED")
   end)
 end
-
--- windows
-ACCEPT, CANCEL = "Accept", "Cancel"
+YES, NO, ACCEPT, CANCEL = "Yes", "No", "Accept", "Cancel"
 StaticPopupDialogs = {}
 StaticPopup_Show = function(which, text, _, data) W.popup = { which = which, text = text, data = data } end
 StaticPopup_Hide = function(which) if W.popup and W.popup.which == which then W.popup = nil end end
@@ -187,9 +243,11 @@ local function Initializer(data)
   return data
 end
 CreateSettingsListSectionHeaderInitializer = function(name) assert(type(name) == "string") return Initializer({ name = name, header = true }) end
-CreateSettingsButtonInitializer = function(name, text, click, about, search) assert(search ~= nil) return Initializer({ name = text, click = click }) end
+CreateSettingsButtonInitializer = function(name, text, click, about,
+  search) assert(search ~= nil) return Initializer({ name = text, click = click }) end
 local function Settable(kind) return function(category, setting, options, about)
-  local control = Initializer({ setting = setting, kind = kind, options = kind == "slider" and options or nil, about = kind == "slider" and about or options })
+  local control = Initializer({ setting = setting, kind = kind, options = kind == "slider" and options or nil,
+    about = kind == "slider" and about or options })
   table.insert(category.list, control)
   return control
 end end
@@ -202,7 +260,8 @@ Settings = {
   RegisterCanvasLayoutSubcategory = function(category, frame, name) category.pages[name] = frame end,
   RegisterAddOnCategory = function(category) category.listed = true end,
   RegisterProxySetting = function(category, id, kind, name, default, get, set)
-    assert(not category.all[id], id .. " is there twice") assert(type(Name(name)) == "string") assert(type(Name(default)) == kind, id)
+    assert(not category.all[id], id .. " is there twice") assert(type(Name(name)) == "string")
+    assert(type(Name(default)) == kind, id)
     local s = { shown = get() }
     function s.GetValue() return get() end
     function s.Update() s.shown = get() end
@@ -216,7 +275,8 @@ Settings = {
     category.all[id] = s
     return s
   end,
-  CreateSliderOptions = function(low, high, step) return { low = low, high = high, step = step, SetLabelFormatter = function(o, _, fn) o.format = fn end } end,
+  CreateSliderOptions = function(low, high, step) return { low = low, high = high, step = step,
+    SetLabelFormatter = function(o, _, fn) o.format = fn end } end,
   CreateCheckbox = Settable("check"), CreateSlider = Settable("slider"),
   NotifyUpdate = function(id) local s = W.settings.all[id] if s then s.Update() end end,
   OpenToCategory = function(id) assert(id == 7) SettingsPanel:Show() end,
@@ -241,17 +301,26 @@ MAX_GUILDBANK_TABS = 8
 GetNumGuildBankTabs = function() return W.reserve and 2 or 1 end
 local function TabItems(tab) return tab == 2 and W.reserve or W.bank end
 GetCurrentGuildBankTab = function() return W.currentTab or 1 end
-GetGuildBankTabInfo = function(tab) return tab == 2 and "Reserve" or "Tab 1", 1, true, not W.noDeposit and not (W.locked and W.locked[tab]), W.locked and W.locked[tab] and 0 or 10, W.remaining or -1 end
+GetGuildBankTabInfo = function(tab) return tab == 2 and "Reserve" or "Tab 1", 1, true, not W.noDeposit
+  and not (W.locked and W.locked[tab]), W.locked and W.locked[tab] and 0 or 10, W.remaining or -1 end
 QueryGuildBankTab = function() end
-QueryGuildBankLog = function() end
-GetGuildBankItemLink = function(tab, slot) local s = TabItems(tab)[slot] return s and W.Link(s.id) end
-GetGuildBankItemInfo = function(tab, slot) local s = TabItems(tab)[slot] if s then return 134400, s.qty, s.locked or false, false, 1 end end
-W.log = {}
+-- W.answers = true: it sends the logs
+QueryGuildBankLog = function(tab)
+  W.asked = (W.asked or 0) + 1
+  if W.answers then C_Timer.After(0.2, function() W.Fire("GUILDBANKLOG_UPDATE") end) end
+end
+GetGuildBankItemLink = function(tab, slot) local s = TabItems(tab)[slot] return s and W.Link(s.id, s.by) end
+GetGuildBankItemInfo = function(tab, slot)
+  local s = TabItems(tab)[slot]
+  if s then return 134400, s.qty, s.locked or false, false, 1 end
+end
+W.log = {} -- of tab 1. W.log2 is tab 2's
+local function TabLog(tab) return tab == 1 and W.log or tab == 2 and W.log2 or {} end
 W.moneyLog = {}
 GetNumGuildBankMoneyTransactions = function() return #W.moneyLog end
 GetGuildBankMoneyTransaction = function(i) return unpack(W.moneyLog[i], 1, 7) end
-GetNumGuildBankTransactions = function(tab) return tab == 1 and #W.log or 0 end
-GetGuildBankTransaction = function(_, i) return unpack(W.log[i], 1, 10) end
+GetNumGuildBankTransactions = function(tab) return #TabLog(tab) end
+GetGuildBankTransaction = function(tab, i) return unpack(TabLog(tab)[i], 1, 10) end
 local function Free(t) for i = 1, 98 do if not t[i] then return i end end end
 AutoStoreGuildBankItem = function(tab, slot)
   if W.bankRefuses then return end
@@ -306,7 +375,8 @@ PickupGuildBankItem = function(tab, slot, n)
     W.Fire("GUILDBANKBAGSLOTS_CHANGED")
   end)
 end
-SplitGuildBankItem = function(tab, slot, n) assert(n > 0 and n < TabItems(tab)[slot].qty) PickupGuildBankItem(tab, slot, n) end
+SplitGuildBankItem = function(tab, slot, n) assert(n > 0 and n < TabItems(tab)[slot].qty) PickupGuildBankItem(tab, slot,
+  n) end
 function W.Deposit(slot)
   W.bank[Free(W.bank)] = W.bags[slot]
   W.bags[slot] = nil
@@ -314,13 +384,22 @@ function W.Deposit(slot)
   C_Timer.After(0.5, function() W.Fire("GUILDBANKBAGSLOTS_CHANGED") end)
 end
 DepositGuildBankMoney = function(c) W.money = W.money - c W.Fire("PLAYER_MONEY") end
-
--- auction house
+-- W.goldLimit = what your rank can still take out today, -1 = no limit
+CanWithdrawGuildBankMoney = function() return W.goldLimit ~= 0 end
+GetGuildBankWithdrawMoney = function() return W.goldLimit or -1 end
+GetGuildBankMoney = function() return W.bankGold or 0 end
+WithdrawGuildBankMoney = function(c)
+  assert(c > 0 and c <= W.bankGold and (GetGuildBankWithdrawMoney() < 0 or c <= W.goldLimit), "more than it gives")
+  W.bankGold, W.money = W.bankGold - c, W.money + c
+  if (W.goldLimit or -1) > 0 then W.goldLimit = W.goldLimit - c end
+  W.Fire("PLAYER_MONEY")
+end
 -- W.market[id] = { { price, mine, link }, ... }, cheapest first. W.owned = your auctions
 W.nextID, W.market, W.owned, W.posts = 100, {}, {}, {}
 local function Created(id, qty, unit)
   W.nextID = W.nextID + 1
-  table.insert(W.owned, { auctionID = W.nextID, itemKey = { itemID = id }, itemLink = W.Link(id), status = 0, quantity = qty, buyoutAmount = unit, timeLeftSeconds = 86400 })
+  table.insert(W.owned, { auctionID = W.nextID, itemKey = { itemID = id }, itemLink = W.Link(id), status = 0,
+    quantity = qty, buyoutAmount = unit, timeLeftSeconds = 86400 })
   W.Fire("AUCTION_HOUSE_AUCTION_CREATED", W.nextID)
 end
 local function Post(l, qty, unit, commodity)
@@ -338,8 +417,10 @@ local function Warn() W.StaticWarn = true W.Fire("AUCTION_HOUSE_POST_WARNING") r
 C_AuctionHouse = {
   CalculateItemDeposit = function(l, d, qty) return W.rate and W.rate(W.bags[l.slot].id, d, qty) or 50 * qty end,
   CalculateCommodityDeposit = function(id, d, qty) return W.rate and W.rate(id, d, qty) or 10 * qty end,
-  PostItem = function(l, _, qty, _, unit) if W.warn then return Warn() end if not W.silent then Post(l, qty, unit, false) end return false end,
-  PostCommodity = function(l, _, qty, unit) if W.warn then return Warn() end if not W.silent then Post(l, qty, unit, true) end return false end,
+  PostItem = function(l, _, qty, _, unit) if W.warn then return Warn() end if not W.silent then Post(l, qty, unit,
+    false) end return false end,
+  PostCommodity = function(l, _, qty, unit) if W.warn then return Warn() end if not W.silent then Post(l, qty, unit,
+    true) end return false end,
   ConfirmPostItem = function(l, _, qty, _, unit) Post(l, qty, unit, false) end,
   ConfirmPostCommodity = function(l, _, qty, unit) Post(l, qty, unit, true) end,
   IsThrottledMessageSystemReady = function() return not W.throttled end,
@@ -352,7 +433,8 @@ C_AuctionHouse = {
   GetItemCommodityStatus = function(l) return W.items[W.bags[l.slot].id][4] > 1 and 2 or 1 end,
   MakeItemKey = function(id) return { itemID = id, itemLevel = 0 } end,
   GetItemKeyFromItem = function(l) return { itemID = W.bags[l.slot].id } end,
-  SendSellSearchQuery = function() end, SendBrowseQuery = function() end, RequestMoreBrowseResults = function() end, ReplicateItems = function() end,
+  SendSellSearchQuery = function() end, SendBrowseQuery = function() end, RequestMoreBrowseResults = function() end,
+    ReplicateItems = function() end,
   SendSearchQuery = function(key) C_Timer.After(0.2, function()
     W.Fire(W.items[key.itemID][4] > 1 and "COMMODITY_SEARCH_RESULTS_UPDATED" or "ITEM_SEARCH_RESULTS_UPDATED",
       W.items[key.itemID][4] > 1 and key.itemID or key) end) end,
@@ -365,7 +447,8 @@ C_AuctionHouse = {
   GetNumItemSearchResults = function(key) return #(W.market[key.itemID] or {}) end,
   GetItemSearchResultInfo = function(key, i)
     local r = W.market[key.itemID][i]
-    return { buyoutAmount = r[1], containsOwnerItem = r[2] or false, itemLink = r[3] or W.Link(key.itemID), itemKey = key }
+    return { buyoutAmount = r[1], containsOwnerItem = r[2] or false, itemLink = r[3] or W.Link(key.itemID),
+      itemKey = key }
   end,
   QueryOwnedAuctions = function() C_Timer.After(0.1, function() W.Fire("OWNED_AUCTIONS_UPDATED") end) end,
   GetNumOwnedAuctions = function() return #W.owned end,
@@ -384,19 +467,23 @@ AUCTION_EXPIRED_MAIL_SUBJECT, AUCTION_REMOVED_MAIL_SUBJECT = "Auction expired: %
 ATTACHMENTS_MAX_RECEIVE = 16
 function W.SaleMail(name, qty, gross, cut, refund)
   table.insert(W.inbox, 1, { subject = "Auction successful: " .. name, expires = W.now + 30 * 86400,
-    money = gross - cut + refund, invoice = { "seller", name, "Buyer", gross, gross, refund, cut, 0, 0, 0, qty > 1 and qty or nil } })
+    money = gross - cut + refund, invoice = { "seller", name, "Buyer", gross, gross, refund, cut, 0, 0, 0, qty > 1
+      and qty or nil } })
 end
 function W.PendingMail(name, gross, cut, refund)
   table.insert(W.inbox, 1, { subject = "Sale pending: " .. name, expires = W.now + 30 * 86400,
     invoice = { "seller_temp_invoice", name, "Buyer", gross, gross, refund, cut, 60, 1, 0 } })
 end
 function W.BackMail(kind, name, qty)
-  table.insert(W.inbox, 1, { subject = "Auction " .. kind .. ": " .. name, expires = W.now + 30 * 86400, item = { name, qty } })
+  table.insert(W.inbox, 1, { subject = "Auction " .. kind .. ": " .. name, expires = W.now + 30 * 86400,
+    item = { name, qty } })
 end
 TakeInboxMoney = function(i) W.inbox[i].money = 0 end
 GetInboxNumItems = function() return #W.inbox end
-GetInboxHeaderInfo = function(i) local m = W.inbox[i] return nil, nil, "Auction House", m.subject, m.money or 0, 0, (m.expires - W.now) / 86400, m.item and 1 or nil end
-GetInboxInvoiceInfo = function(i) local m = W.inbox[i] if m.invoice and not m.loading then return unpack(m.invoice, 1, 11) end end
+GetInboxHeaderInfo = function(i) local m = W.inbox[i] return nil, nil, "Auction House", m.subject, m.money or 0, 0,
+  (m.expires - W.now) / 86400, m.item and 1 or nil end
+GetInboxInvoiceInfo = function(i) local m = W.inbox[i] if m.invoice
+  and not m.loading then return unpack(m.invoice, 1, 11) end end
 CopyTable = function(t) local c = {} for k, v in pairs(t) do c[k] = v end return c end
 local function MailItem(i)
   local m = W.inbox[i]
@@ -410,9 +497,11 @@ TakeInboxItem = function(i)
   table.remove(W.inbox, i)
   W.Fire("BAG_UPDATE_DELAYED") W.Fire("MAIL_INBOX_UPDATE")
 end
-GetInboxItem = function(i, slot) local m = W.inbox[i] if m.item and slot == 1 then return m.item[1], 1, nil, m.item[2] end end
+GetInboxItem = function(i, slot) local m = W.inbox[i] if m.item and slot == 1 then return m.item[1], 1, nil,
+  m.item[2] end end
 UnitFactionGroup = function() return W.faction or "Horde" end
 Enum.GameRule = { HardcoreRuleset = 10, PvPRuleset = 213, RPRuleset = 214 }
-C_GameRules = { IsGameRuleActive = function(rule) return (W.rules or { [213] = true, [214] = true })[rule] or false end }
+C_GameRules = { IsGameRuleActive = function(rule) return (W.rules or { [213] = true, [214] = true })[rule]
+  or false end }
 GetCurrentRegion = function() return W.region or 1 end
 return W

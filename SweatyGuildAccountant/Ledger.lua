@@ -1,19 +1,17 @@
--- the actual accounting. no game windows in here, so it can be tested without the game.
+-- the actual accounting. no game windows in here
 --
 -- a "lot" is one batch of an item you took out of the guild bank to sell.
 --   hand   = in your bags (or your mail), still has to be listed
 --   listed = on the auction house right now
--- everything that happens also gets a row in the journal, and every total is just those
--- rows added up.
+-- everything that happens also gets a row in the journal, and every total is just those rows added up.
 --
--- striking a row strikes the whole lot. the rows stay, crossed out, and stop counting, and
--- the lot moves to guild.struck. those units are yours from then on: auctions keep them in
--- "own" instead of "parts", and their rows are personal with own = the lot's id. that way
--- ns.Restore can hand all of it back to the guild if you change your mind.
+-- striking a row strikes the whole lot. the rows stay, crossed out, and stop counting, and the lot moves to
+-- guild.struck. those units are yours from then on: auctions keep them in "own" instead of "parts", and their
+-- rows are personal with own = the lot's id. that way ns.Restore can hand all of it back to the guild.
 --
 -- what you owe the guild = sales - auction house cut - lost deposits - what you paid in.
--- a deposit comes back in the mail when something sells, so only the listings that expired
--- or got cancelled actually cost you. the guild covers those
+-- a deposit comes back in the mail when something sells, so only the listings that expired or got cancelled
+-- actually cost you. the guild covers those
 local _, ns = ...
 
 local function Journal(row)
@@ -23,58 +21,162 @@ local function Journal(row)
   return row
 end
 
+-- a row for guild items that moved without any money. of = their lot, or what's in guild.withdrawn
+local function JournalMove(type, key, of, qty)
+  return Journal({ type = type, side = "guild", guild = ns.GuildKey(), lot = of.id, name = of.name, key = key,
+    link = of.link, qty = qty, vendor = of.vendor, donor = of.donor, net = 0 })
+end
+
+-- an auction's units: struck ones, and what hasn't sold or come back yet
 local function OwnQty(a)
   local n = 0
   for _, part in ipairs(a.own or {}) do n = n + part.qty end
   return n
 end
+function ns.Remaining(a) return a.qty - a.sold - a.back end
 
--- the item link of a journal row. older rows didn't keep one, so look it up
+local function Lot(guildKey, id)
+  local guild = ns.db.guilds[guildKey or ""]
+  return guild and ns.Find(guild.lots, id)
+end
+local function StruckLot(guildKey, id)
+  local guild = ns.db.guilds[guildKey or ""]
+  return guild and ns.Find(guild.struck, id)
+end
+
+-- older rows didn't keep a link, so look it up
 function ns.RowLink(row)
   if row.link or not row.key then return row.link end
-  local guild = row.guild and ns.db.guilds[row.guild]
-  local lot = guild and row.lot and ns.Find(guild.lots, row.lot)
-  local seen = ns.db.prices[row.key]
+  local lot, seen = Lot(row.guild, row.lot), ns.db.prices[row.key]
   return lot and lot.link or seen and seen.link or select(2, C_Item.GetItemInfo(tonumber(row.key:match("^%d+"))))
 end
 
-function ns.InHand(key)
-  local guild, n = ns.Guild(), 0
-  if guild then
-    for _, lot in ipairs(guild.lots) do if lot.key == key then n = n + lot.hand end end
+-- what's left of an auction that isn't the guild's
+local function YoursLeft(a)
+  local n = ns.Remaining(a)
+  for _, part in ipairs(a.parts) do n = n - part.left end
+  return n
+end
+
+local function YoursListed(key)
+  local n = 0
+  for _, a in ipairs(ns.db.auctions) do if a.key == key and not a.unsure then n = n + YoursLeft(a) end end
+  return n
+end
+
+-- your own items on To sell: guild.mine = { { id, key, link, name, qty = units to sell, listed ones too } }. they stay
+-- out of the guild's books, like any other auction of yours. the guild can be selling the same item, so ticks, the
+-- queue and the panel know yours by its id, and the guild's by its key
+function ns.MineID(key) return "mine:" .. key end
+function ns.Mine(id)
+  local guild = ns.Guild()
+  if guild then return ns.Find(guild.mine, id) end
+end
+
+-- units of an auction that are there as yours
+function ns.MineLeft(a) return ns.Mine(ns.MineID(a.key)) and not a.unsure and YoursLeft(a) or 0 end
+
+-- ready to list. the guild's are the ones it still has to list, yours are only what's in your bags besides those
+function ns.InHand(id)
+  local guild, mine, n = ns.Guild(), ns.Mine(id), 0
+  if mine then
+    local rest = (ns.BagCounts()[mine.key] or 0) - ns.InHand(mine.key)
+    return math.max(0, math.min(mine.qty - YoursListed(mine.key), rest))
   end
+  for _, lot in ipairs(guild and guild.lots or {}) do if lot.key == id then n = n + lot.hand end end
   return n
 end
 
 -- items on hold are skipped by "Sell all queued"
 function ns.OnHold(key)
   local guild = ns.Guild()
-  return guild and guild.hold and guild.hold[key] or false
+  return guild and guild.hold[key] or false
 end
 
 function ns.SetHold(key, hold)
   local guild = ns.Guild()
   if not guild then return end
-  guild.hold = guild.hold or {}
   guild.hold[key] = hold or nil
   ns.Changed()
 end
 
--- cancelled to be listed again: first in line, and we take it out of the mail for you
+-- you cancelled it: first in line to list again, and we take it out of the mail for you
 function ns.Relisting(key)
   local guild = ns.Guild()
-  return guild and guild.relist and guild.relist[key] or false
+  return guild and guild.relist[key] or false
 end
 
 function ns.SetRelist(key, on)
   local guild = ns.Guild()
-  if not guild then return end
-  guild.relist = guild.relist or {}
-  guild.relist[key] = on or nil
+  if guild then guild.relist[key] = on or nil end
+end
+
+-- [key] = units you took out of the guild bank that aren't on To sell: by hand, or untracked since
+local function TakenOut(guild, guildKey)
+  local out = {}
+  for key, w in pairs(guild.withdrawn) do out[key] = w.qty end
+  for _, r in ipairs(ns.db.journal) do
+    if r.type == "Untagged" and r.guild == guildKey and not r.struck then out[r.key] = (out[r.key] or 0) + r.qty end
+  end
+  return out
+end
+
+-- what's in your bags and not on To sell yet, as rows for that page. what you took out is likely still the guild's, so
+-- that many are left out. nothing else of it? then it's there with guilds = true
+function ns.BagList()
+  local guild, guildKey = ns.Guild()
+  if not guild then return {} end
+  local byKey, rows, list = {}, {}, {}
+  ns.EachBagItem(function(info, _, _, key)
+    if info.isBound then return end
+    if not byKey[key] then
+      byKey[key] = { stage = "bag", key = key, link = info.hyperlink, name = ns.ItemName(info.hyperlink), qty = 0 }
+      rows[#rows + 1] = byKey[key]
+    end
+    byKey[key].qty = byKey[key].qty + (info.stackCount or 1)
+  end)
+  local out = TakenOut(guild, guildKey)
+  for _, row in ipairs(rows) do
+    row.qty = row.qty - ns.InHand(row.key) - ns.InHand(ns.MineID(row.key))
+    local theirs = out[row.key] or 0
+    if row.qty > theirs then row.qty = row.qty - theirs else row.guilds = true end
+    if row.qty > 0 then list[#list + 1] = row end
+  end
+  return list
+end
+
+-- one of those rows goes on To sell
+function ns.AddMine(row)
+  local guild, id = ns.Guild(), ns.MineID(row.key)
+  local qty = YoursListed(row.key) + ns.InHand(id) + row.qty
+  local mine = ns.Mine(id)
+  if not mine then
+    mine = { id = id, key = row.key, link = row.link, name = row.name }
+    table.insert(guild.mine, mine)
+    ns.SetHold(id, false)
+  end
+  mine.qty = qty
+  ns.Print("%d x %s added to To sell, as yours.", row.qty, ns.Label(row.link))
+  ns.Changed()
+end
+
+function ns.DropMine(id)
+  local mine, at = ns.Mine(id)
+  if not mine then return end
+  table.remove(ns.Guild().mine, at)
+  ns.SetRelist(id, false)
+  ns.Changed()
+end
+
+local function SoldMine(key, qty)
+  local mine = ns.Mine(ns.MineID(key))
+  if not mine then return end
+  mine.qty = mine.qty - qty
+  if mine.qty <= 0 then ns.DropMine(mine.id) end
 end
 
 function ns.AddLot(link, qty)
-  local guild, guildKey = ns.Guild()
+  local guild = ns.Guild()
   if not guild then return end
   local key = ns.ItemKey(link)
   local lot = {
@@ -86,55 +188,44 @@ function ns.AddLot(link, qty)
   guild.nextLot = guild.nextLot + 1
   if ns.InHand(key) == 0 then ns.SetHold(key, false) end -- a fresh batch starts in the queue
   table.insert(guild.lots, lot)
-  Journal({ type = "Taken", side = "guild", guild = guildKey, lot = lot.id, name = lot.name, key = key, link = link,
-    qty = qty, vendor = lot.vendor, donor = lot.donor, net = 0 })
+  JournalMove("Taken", key, lot, qty)
   ns.Changed()
   return lot
 end
 
--- take up to qty from lots in hand, newest first (undo) and log it
+-- take up to qty from the lots in hand, newest first. returns how many. onLot(lot, n, row) can add to the journal row
 local function RemoveFromHand(key, qty, field, rowType, onLot)
-  local guild, guildKey = ns.Guild()
+  local guild = ns.Guild()
   if not guild then return 0 end
   local left = qty
   for i = #guild.lots, 1, -1 do
     local lot = guild.lots[i]
     if left > 0 and lot.key == key and lot.hand > 0 then
       local n = math.min(left, lot.hand)
-      lot.hand = lot.hand - n
-      lot[field] = lot[field] + n
-      left = left - n
-      local row = { type = rowType, side = "guild", guild = guildKey, lot = lot.id, name = lot.name, key = key, link = lot.link,
-        qty = n, vendor = lot.vendor, donor = lot.donor, net = 0 }
+      lot.hand, lot[field], left = lot.hand - n, lot[field] + n, left - n
+      local row = JournalMove(rowType, key, lot, n)
       if onLot then onLot(lot, n, row) end
-      Journal(row)
     end
   end
+  if ns.InHand(key) == 0 then ns.SetRelist(key, false) end
   ns.Changed()
   return qty - left
 end
 
 function ns.ReturnToBank(key, qty) return RemoveFromHand(key, qty, "returned", "Returned") end
 
--- items you took out of the bank by hand and didn't tag. they only get a row in the
--- ledger: no lot, no money.
--- guild.withdrawn[key] = { qty (still out), link, name, vendor, donor }
-local function WithdrawalRow(kind, key, w, qty, note)
-  local _, guildKey = ns.Guild()
-  Journal({ type = kind, side = "guild", guild = guildKey, name = w.name, key = key, link = w.link,
-    qty = qty, vendor = w.vendor, donor = w.donor, net = 0, note = note })
-end
-
-function ns.LogWithdrawal(link, qty, fromProtected)
+-- items you took out of the bank by hand and didn't tag only get a row in the ledger: no lot, no money.
+-- guild.withdrawn[key] = { qty = still out, link, name, vendor, donor }
+function ns.LogWithdrawal(link, qty, notForSale)
   local guild = ns.Guild()
   if not guild or qty <= 0 then return end
   local key = ns.ItemKey(link)
-  guild.withdrawn = guild.withdrawn or {}
   local before = guild.withdrawn[key]
   local w = { qty = (before and before.qty or 0) + qty, link = link, name = ns.ItemName(link) or "Item " .. key,
     vendor = ns.VendorPrice(link), donor = ns.MainDonor(key, qty) }
   guild.withdrawn[key] = w
-  WithdrawalRow("Withdrawn", key, w, qty, fromProtected and "From a protected tab" or nil)
+  local row = JournalMove("Withdrawn", key, w, qty)
+  if notForSale then row.note = "Reserved or protected" end
 end
 
 -- give the newest "Withdrawn" rows of a batch its lot, so they are struck with it
@@ -151,13 +242,13 @@ end
 -- they were tagged after all, or went back: no longer out by hand. returns how many
 function ns.ClearWithdrawal(key, qty, log)
   local guild, guildKey = ns.Guild()
-  local w = guild and guild.withdrawn and guild.withdrawn[key]
+  local w = guild and guild.withdrawn[key]
   local n = w and math.min(w.qty, qty) or 0
   if n <= 0 then return 0 end
   w.qty = w.qty - n
   if w.qty == 0 then guild.withdrawn[key] = nil end
   if log then
-    WithdrawalRow("Put back", key, w, n)
+    JournalMove("Put back", key, w, n)
   else
     for i = #guild.lots, 1, -1 do
       if guild.lots[i].key == key then LinkWithdrawals(guildKey, guild.lots[i], n) break end
@@ -173,14 +264,23 @@ function ns.Vendored(key, qty)
   end)
 end
 
+-- the vendor's buyback list starts empty when you log in, so these are the ones in it that are already booked
+function ns.VendoredSinceLogin(key)
+  local n = 0
+  for _, row in ipairs(ns.db.journal) do
+    if row.type == "Vendored" and row.key == key and row.t >= (ns.db.login or 0) then n = n + row.qty end
+  end
+  return n
+end
+ns.On("PLAYER_ENTERING_WORLD", function(login) if login then ns.db.login = time() end end)
+
 -- bought back from the vendor: take the newest vendor sales out of the books
 function ns.BoughtBack(key, qty)
-  local guild, guildKey = ns.Guild()
-  local left = qty
+  local guildKey, left = ns.GuildKey(), qty
   for i = #ns.db.journal, 1, -1 do
     local row = ns.db.journal[i]
-    if left > 0 and guild and row.type == "Vendored" and not row.struck and row.key == key and row.guild == guildKey then
-      local lot, n = ns.Find(guild.lots, row.lot), math.min(left, row.qty)
+    if left > 0 and row.type == "Vendored" and not row.struck and row.key == key and row.guild == guildKey then
+      local lot, n = Lot(guildKey, row.lot), math.min(left, row.qty)
       local gross = row.vendor * n
       lot.vendored, lot.hand, lot.gross = lot.vendored - n, lot.hand + n, lot.gross - gross
       row.qty, row.gross, row.net, left = row.qty - n, row.gross - gross, row.net - gross, left - n
@@ -201,9 +301,9 @@ local function ListingRow(a, side, qty)
     net = 0, guess = a.guess }
 end
 
--- "Listed" rows: one for the guild's part of an auction, one for yours. no money has
--- moved, so they have no gross, fee or net: the deposit only costs something once the
--- listing fails. called again when the split between you and the guild changes
+-- "Listed" rows: one for the guild's part of an auction, one for yours. no money has moved, so they have no
+-- gross, fee or net: the deposit only costs something once the listing fails. called again when the split
+-- between you and the guild changes
 local function LogListing(a)
   local journal = ns.db.journal
   local at = #journal + 1
@@ -217,7 +317,7 @@ local function LogListing(a)
   end
   local first, donor
   for _, part in ipairs(a.parts) do
-    local lot = ns.Find(ns.db.guilds[a.guild].lots, part.lot)
+    local lot = Lot(a.guild, part.lot)
     if lot and (not first or not donor and lot.donor) then first, donor = lot, lot.donor end
   end
   local function Add(side, qty, own)
@@ -247,11 +347,11 @@ function ns.SetDonor(lot, name)
   end
 end
 
--- you found out who gave something the log is too young to know. returns how many units
+-- for what the log is too young to know, or to give it to somebody else than its maker. returns how many units
 function ns.TellDonor(key, name)
   local guild, n = ns.Guild(), 0
   for _, lot in ipairs(guild and guild.lots or {}) do
-    if lot.key == key and (not lot.donor or lot.donorSet) and lot.taken > lot.returned then
+    if lot.key == key and (not lot.donor or lot.donorSet or lot.madeBy) and lot.taken > lot.returned then
       lot.donorSet = true
       ns.SetDonor(lot, name)
       n = n + lot.taken - lot.returned
@@ -261,13 +361,13 @@ function ns.TellDonor(key, name)
   return n
 end
 
--- when you list your own and guild stock of the same item at different prices,
--- the guild gets the lower-priced auctions. auctions that already sold or
--- returned something keep the split they have
+-- when you list your own and guild stock of the same item at different prices, the guild gets the lower-priced
+-- auctions. ones that already sold or returned something keep the split they have
 local function GiveGuildTheLowest(key, guildKey)
   local open, pool = {}, {}
   for _, a in ipairs(ns.db.auctions) do
-    if a.key == key and a.char == ns.Me() and a.sold == 0 and a.back == 0 and not a.unsure and (not a.guild or a.guild == guildKey) then
+    if a.key == key and a.char == ns.Me() and ns.Remaining(a) == a.qty and not a.unsure
+      and (not a.guild or a.guild == guildKey) then
       open[#open + 1] = a
       for _, part in ipairs(a.parts) do pool[#pool + 1] = { lot = part.lot, n = part.qty } end
     end
@@ -292,45 +392,45 @@ local function GiveGuildTheLowest(key, guildKey)
   end
 end
 
--- an auction went up. tagged guild stock counts as listed first; anything over
--- that is yours.
--- for auctions found later in the game's own list (see ns.CompareOwned), info also has
--- t, guildMax = most units that can be the guild's, guess = the deposit and time are
--- estimates, and unsure = yours until you say otherwise
+-- up to most units of an item go from hand to the auction house. returns them as an auction's parts, and how many
+local function List(lots, key, most)
+  local parts, qty = {}, 0
+  for _, lot in ipairs(lots) do
+    local n = lot.key == key and math.min(lot.hand, most - qty) or 0
+    if n > 0 then
+      lot.hand, lot.listed, lot.tries, qty = lot.hand - n, lot.listed + n, lot.tries + 1, qty + n
+      parts[#parts + 1] = { lot = lot.id, left = n, qty = n }
+    end
+  end
+  return parts, qty
+end
+
+-- an auction went up. tagged guild stock counts as listed first, anything over that is yours. mine = all of it is.
+-- the ones we find later in the game's own list also have t, guildMax = most units that can be the guild's,
+-- guess = the deposit and time are estimates, and unsure = yours until you say otherwise
 function ns.AddAuction(info)
   local guild, guildKey = ns.Guild()
+  local t, duration, deposit = info.t or time(), info.duration or 0, info.deposit or 0
+  local vendor = ns.VendorPrice(info.link)
   local auction = {
     id = info.id, key = info.key, link = info.link, name = info.name, char = ns.Me(),
-    qty = info.qty, unit = info.unit, deposit = info.deposit or 0, vendor = ns.VendorPrice(info.link),
-    t = info.t or time(), ends = (info.t or time()) + (info.duration or 0), guess = info.guess, unsure = info.unsure,
-    hours = (info.duration or 0) / 3600, house = GetRealZoneText(), lowest = info.lowest,
-    neutral = ns.IsNeutralDeposit(info.deposit or 0, ns.VendorPrice(info.link), info.qty, (info.duration or 0) / 3600), sold = 0, back = 0, refund = 0, parts = {}, guildQty = 0,
-    scan = ns.LastScan(info.link),
+    qty = info.qty, sold = 0, back = 0, unit = info.unit, lowest = info.lowest, vendor = vendor,
+    deposit = deposit, refund = 0, t = t, ends = t + duration, hours = duration / 3600,
+    house = GetRealZoneText(), neutral = ns.IsNeutralDeposit(deposit, vendor, info.qty, duration / 3600),
+    scan = ns.LastScan(info.link), guess = info.guess, unsure = info.unsure, parts = {}, guildQty = 0,
   }
   if guild then
-    for _, lot in ipairs(guild.lots) do
-      local n = lot.key == info.key and math.min(lot.hand, math.min(auction.qty, info.guildMax or auction.qty) - auction.guildQty) or 0
-      if n > 0 then
-        lot.hand, lot.listed, lot.tries = lot.hand - n, lot.listed + n, lot.tries + 1
-        auction.guildQty = auction.guildQty + n
-        table.insert(auction.parts, { lot = lot.id, left = n, qty = n })
-      end
-    end
-  end
-  auction.guild = auction.guildQty > 0 and guildKey or nil
-  local left = info.unsure and 0 or auction.qty - auction.guildQty
-  for _, lot in ipairs(guild and guild.struck or {}) do
-    local n = lot.key == info.key and math.min(lot.hand, left) or 0
-    if n > 0 then
-      left, lot.hand, lot.listed, lot.tries = left - n, lot.hand - n, lot.listed + n, lot.tries + 1
-      auction.own, auction.ownGuild = auction.own or {}, guildKey
-      table.insert(auction.own, { lot = lot.id, left = n, qty = n })
-    end
+    local most = info.mine and 0 or math.min(info.qty, info.guildMax or info.qty)
+    auction.parts, auction.guildQty = List(guild.lots, info.key, most)
+    auction.guild = auction.guildQty > 0 and guildKey or nil
+    local own = info.unsure and {} or List(guild.struck, info.key, info.qty - auction.guildQty)
+    if own[1] then auction.own, auction.ownGuild = own, guildKey end
   end
   table.insert(ns.db.auctions, auction)
-  if auction.guild then
-    auction.relisted = ns.Relisting(info.key) or nil
-    ns.SetRelist(info.key, false)
+  if auction.guild or info.mine then
+    local id = info.mine and ns.MineID(info.key) or info.key
+    auction.relisted = ns.Relisting(id) or nil
+    ns.SetRelist(id, false)
   end
   LogListing(auction)
   if guild then GiveGuildTheLowest(info.key, guildKey) end
@@ -338,44 +438,32 @@ function ns.AddAuction(info)
   return auction
 end
 
-local function Remaining(a) return a.qty - a.sold - a.back end
-
-local function OwnLot(a, id) return a.ownGuild and ns.db.guilds[a.ownGuild] and ns.Find(ns.db.guilds[a.ownGuild].struck, id) end
-
 -- take qty units off an auction, guild units first. calls fn(lot or nil, n, struck lot)
 local function Consume(a, qty, fn)
-  local guild = a.guild and ns.db.guilds[a.guild]
-  for _, part in ipairs(a.parts) do
-    local n = math.min(part.left, qty)
-    if n > 0 then
-      part.left, qty = part.left - n, qty - n
-      fn(guild and ns.Find(guild.lots, part.lot), n)
+  local function Take(parts, book)
+    for _, part in ipairs(parts) do
+      local n = math.min(part.left, qty)
+      if n > 0 then
+        part.left, qty = part.left - n, qty - n
+        book(part.lot, n)
+      end
     end
   end
-  for _, part in ipairs(a.own or {}) do
-    local n = math.min(part.left, qty)
-    if n > 0 then
-      part.left, qty = part.left - n, qty - n
-      fn(nil, n, OwnLot(a, part.lot))
-    end
-  end
+  Take(a.parts, function(id, n) fn(Lot(a.guild, id), n) end)
+  Take(a.own or {}, function(id, n) fn(nil, n, StruckLot(a.ownGuild, id)) end)
   if qty > 0 then fn(nil, qty) end
 end
 
 local function CloseIfDone(a, reason, t)
-  if Remaining(a) > 0 then return end
+  if ns.Remaining(a) > 0 then return end
   if a.chance and reason ~= "Cancelled" then
     table.insert(ns.db.chances, { t = t, chance = a.chance, sold = a.back == 0 })
     if #ns.db.chances > 200 then table.remove(ns.db.chances, 1) end
   end
-  local sold = a.guess and a.back == 0 -- all sold, so the whole deposit came back, whatever we estimated
-  for i, other in ipairs(ns.db.auctions) do
-    if other == a then table.remove(ns.db.auctions, i) break end
-  end
-  -- a copper or two of rounding on partial sales is not a lost deposit
+  table.remove(ns.db.auctions, select(2, ns.Find(ns.db.auctions, a.id)))
+  -- all of it sold? then the whole deposit came back. what's missing is a copper or two of rounding, or our guess
   local lost = a.deposit - a.refund
-  if lost <= 0 or sold or (a.back == 0 and lost * 100 <= a.deposit) then return end
-  local guild = a.guild and ns.db.guilds[a.guild]
+  if lost <= 0 or a.back == 0 and (a.guess or lost * 100 <= a.deposit) then return end
   local booked, units = 0, 0
   local function Book(lot, n, own)
     units = units + n
@@ -388,26 +476,25 @@ local function CloseIfDone(a, reason, t)
       lot = lot and lot.id, name = a.name, key = a.key, link = a.link, qty = n, fee = fee, net = -fee, note = reason,
       donor = lot and lot.donor, char = a.char, own = own and own.id, ownGuild = own and a.ownGuild })
   end
-  for _, part in ipairs(a.parts) do Book(guild and ns.Find(guild.lots, part.lot), part.qty) end
-  for _, part in ipairs(a.own or {}) do Book(nil, part.qty, OwnLot(a, part.lot)) end
+  for _, part in ipairs(a.parts) do Book(Lot(a.guild, part.lot), part.qty) end
+  for _, part in ipairs(a.own or {}) do Book(nil, part.qty, StruckLot(a.ownGuild, part.lot)) end
   local yours = a.qty - a.guildQty - OwnQty(a)
   if yours > 0 then Book(nil, yours) end
 end
 
--- one row per sale or return, to learn which listing time suits an item.
--- took = seconds from listing to the sale, or until it came back
+-- one row per sale or return, to learn which listing time suits an item. took = seconds until then
 local KEEP = 60 * 86400
 local function RecordOutcome(a, result, qty, at)
   if a.guess then return end
   local list = ns.db.outcomes
   table.insert(list, { t = a.t, key = a.key, name = a.name, qty = qty, unit = a.unit, lowest = a.lowest,
-    deposit = a.deposit, hours = a.hours, house = a.house, neutral = a.neutral, result = result, took = math.max(0, at - a.t) })
+    deposit = a.deposit, hours = a.hours, house = a.house, neutral = a.neutral,
+    result = result, took = math.max(0, at - a.t) })
   while list[1] and list[1].t < time() - KEEP do table.remove(list, 1) end
 end
 
--- of your listings of this item that were up for at least this many hours or sold
--- sooner, how many sold within them? only counts one kind of auction house.
--- returns sold, listings
+-- of your listings of this item that were up for at least this many hours or sold sooner, how many sold within
+-- them? only counts one kind of auction house. returns sold, listings
 function ns.SoldWithin(key, hours, neutral)
   local sold, total = 0, 0
   for _, o in ipairs(ns.db.outcomes) do
@@ -439,9 +526,20 @@ end
 function ns.UnitsSold(name, gross)
   local a = Match(name, function(a)
     local n = a.unit > 0 and math.floor(gross / a.unit + 0.5) or 0
-    return n >= 1 and n <= Remaining(a) and math.abs(a.unit * n - gross) < n and n or nil
+    return n >= 1 and n <= ns.Remaining(a) and math.abs(a.unit * n - gross) < n and n or nil
   end)
   return a and math.floor(gross / a.unit + 0.5) or 1
+end
+
+-- a sale of an auction we never saw is yours, unless the guild is missing some of that item. then you get asked
+local function AskWhose(row)
+  local guild, bags = ns.Guild(), ns.BagCounts()
+  for _, lot in ipairs(guild and guild.lots or {}) do
+    if lot.name == row.name and row.t >= lot.t and ns.InHand(lot.key) > (bags[lot.key] or 0) then
+      row.unsure, row.key, row.link, row.vendor = true, lot.key, lot.link, lot.vendor
+      return
+    end
+  end
 end
 
 -- sale = { name, qty, gross, cut, refund, t } from the sale mail
@@ -450,8 +548,8 @@ function ns.BookSale(sale)
   local a = Match(sale.name, function(a)
     local samePrice = math.abs(a.unit - each) < 1
     -- the mail's age is worked out from when it runs out, so the price counts for more
-    if Remaining(a) < sale.qty or a.t > sale.t + 3600 and not samePrice then return nil end
-    return (a.t <= sale.t + 3600 and 8 or 0) + (samePrice and 4 or 0) + (Remaining(a) == sale.qty and 2 or 0)
+    if ns.Remaining(a) < sale.qty or a.t > sale.t + 3600 and not samePrice then return nil end
+    return (a.t <= sale.t + 3600 and 8 or 0) + (samePrice and 4 or 0) + (ns.Remaining(a) == sale.qty and 2 or 0)
       + (a.deposit - a.refund == sale.refund and 1 or 0)
   end)
   local grossLeft, cutLeft, qtyLeft = sale.gross, sale.cut, sale.qty
@@ -469,6 +567,7 @@ function ns.BookSale(sale)
       from.gross, from.cut = from.gross + gross, from.cut + cut
       row.tries, row.feesBefore = from.tries, from.fees
     end
+    if a and not lot and not a.unsure then SoldMine(a.key, n) end
     Journal(row)
   end
   if a then
@@ -481,82 +580,75 @@ function ns.BookSale(sale)
     CloseIfDone(a, "Sold", sale.t)
   else
     Book(nil, sale.qty) -- we never saw this auction
-    local guild = ns.Guild()
-    for _, lot in ipairs(guild and guild.lots or {}) do
-      if lot.name == sale.name and sale.t >= lot.t and ns.InHand(lot.key) > (ns.BagCounts()[lot.key] or 0) then
-        local row = ns.db.journal[#ns.db.journal]
-        row.unsure, row.key, row.link, row.vendor = true, lot.key, lot.link, lot.vendor
-        break
-      end
-    end
+    AskWhose(ns.db.journal[#ns.db.journal])
   end
   ns.Changed()
-  return a
 end
 
 -- back = { name, qty, cancelled, t } from an expired or cancelled auction mail
 function ns.BookUnsold(back)
   local a = Match(back.name, function(a)
-    if Remaining(a) < back.qty or a.t > back.t + 3600 then return nil end
+    if ns.Remaining(a) < back.qty or a.t > back.t + 3600 then return nil end
     if not back.cancelled and a.ends > time() + 3600 then return nil end
-    return (Remaining(a) == back.qty and 1e10 or 0) - (a.ends - 1.7e9)
+    return (ns.Remaining(a) == back.qty and 1e10 or 0) - (a.ends - 1.7e9)
   end)
-  if not a then return nil end
-  RecordOutcome(a, back.cancelled and "Cancelled" or "Expired", back.qty, math.min(back.t, a.ends))
+  if not a then return end
+  local result = back.cancelled and "Cancelled" or "Expired"
+  RecordOutcome(a, result, back.qty, math.min(back.t, a.ends))
   a.back = a.back + back.qty
   Consume(a, back.qty, function(lot, n, own)
     lot = lot or own
     if lot then lot.listed, lot.hand = lot.listed - n, lot.hand + n end
   end)
-  CloseIfDone(a, back.cancelled and "Cancelled" or "Expired", back.t)
+  CloseIfDone(a, result, back.t)
   ns.Changed()
-  return a
 end
 
--- you said whose it is: item is a row of ns.SellList with stage "unsure", for an open
--- auction (item.auction) or a booked sale (item.sale)
+local function GiveSaleToGuild(sale, guild, guildKey)
+  sale.side, sale.guild = "guild", guildKey
+  local left = sale.qty
+  for _, lot in ipairs(guild.lots) do
+    local n = lot.key == sale.key and math.min(lot.hand, left) or 0
+    if n > 0 then
+      lot.hand, lot.sold, lot.tries = lot.hand - n, lot.sold + n, lot.tries + 1
+      lot.gross = lot.gross + math.floor(sale.gross * n / sale.qty)
+      lot.cut = lot.cut + math.floor(sale.cut * n / sale.qty)
+      if left == sale.qty then
+        sale.lot, sale.donor, sale.tries, sale.feesBefore = lot.id, lot.donor, lot.tries, lot.fees
+      end
+      left = left - n
+    end
+  end
+end
+
+-- you said whose it is: item is a row of ns.SellList with stage "unsure", for an open auction (item.auction) or a
+-- booked sale (item.sale)
 function ns.SettleOwner(item, isGuilds)
   local guild, guildKey = ns.Guild()
-  local a, sale = nil, item.sale
-  for _, other in ipairs(ns.db.auctions) do if item.auction and other.id == item.auction then a = other end end
+  local a, sale = ns.Find(ns.db.auctions, item.auction), item.sale
   local it = a or sale
   if not it or not it.unsure or not guild then return end
   it.unsure = nil
-  if isGuilds then
-    local left, first = a and Remaining(a) or sale.qty, nil
-    for _, lot in ipairs(guild.lots) do
-      local n = lot.key == it.key and math.min(lot.hand, left) or 0
-      if n > 0 then
-        first, left = first or lot, left - n
-        lot.hand, lot.tries = lot.hand - n, lot.tries + 1
-        if a then
-          lot.listed = lot.listed + n
-          a.guild, a.guildQty = guildKey, a.guildQty + n
-          table.insert(a.parts, { lot = lot.id, left = n, qty = n })
-        else
-          lot.sold = lot.sold + n
-          lot.gross, lot.cut = lot.gross + math.floor(sale.gross * n / sale.qty), lot.cut + math.floor(sale.cut * n / sale.qty)
-        end
-      end
-    end
-    if sale then
-      sale.side, sale.guild = "guild", guildKey
-      if first then sale.lot, sale.donor, sale.tries, sale.feesBefore = first.id, first.donor, first.tries, first.fees end
-    end
+  if isGuilds and a then
+    a.parts, a.guildQty = List(guild.lots, a.key, ns.Remaining(a))
+    a.guild = a.guildQty > 0 and guildKey or nil
+  elseif isGuilds then
+    GiveSaleToGuild(sale, guild, guildKey)
   end
   if a then LogListing(a) end
   ns.Changed()
 end
 
--- strike and restore
-
-function ns.CanStrike(row) return row.side == "guild" and row.t ~= nil and row.type ~= "Paid to guild" and not row.struck end
+function ns.CanStrike(row)
+  return row.side == "guild" and row.t ~= nil and not row.paid and not row.struck
+end
 
 -- all rows that are struck together with this one
 local function Chain(row)
   local rows = {}
   for _, r in ipairs(ns.db.journal) do
-    if r == row or row.lot and r.lot == row.lot and r.side == "guild" and r.guild == row.guild then rows[#rows + 1] = r end
+    local sameLot = row.lot and r.lot == row.lot and r.side == "guild" and r.guild == row.guild
+    if r == row or sameLot then rows[#rows + 1] = r end
   end
   return rows
 end
@@ -566,13 +658,12 @@ function ns.LotRow(guildKey, lot)
   return { side = "guild", guild = guildKey, lot = lot.id, key = lot.key, name = lot.name, type = "Taken", t = lot.t }
 end
 
--- what striking would do: { qty, rows, net, listed (units on the auction house), after
--- (what you'd owe the guild) }
+-- what striking would do: { qty, rows, net, listed = units on the auction house, after = what you'd owe the guild }
 function ns.StrikeEffect(rows)
   local effect = { qty = 0, rows = 0, net = 0, listed = 0 }
   for _, row in ipairs(rows) do
     for _, r in ipairs(Chain(row)) do effect.rows, effect.net = effect.rows + 1, effect.net + (r.net or 0) end
-    local lot = row.lot and ns.Find(ns.db.guilds[row.guild].lots, row.lot)
+    local lot = Lot(row.guild, row.lot)
     effect.qty = effect.qty + (lot and lot.taken or row.qty)
     effect.listed = effect.listed + (lot and lot.listed or 0)
   end
@@ -580,39 +671,38 @@ function ns.StrikeEffect(rows)
   return effect
 end
 
+-- make this part of an auction yours. its struck row shows only this lot, also when the auction holds others
+local function StrikePart(a, i, lot, guildKey)
+  local journal, part = ns.db.journal, table.remove(a.parts, i)
+  a.own, a.ownGuild = a.own or {}, guildKey
+  table.insert(a.own, part)
+  for j = #journal, 1, -1 do
+    local r = journal[j]
+    if r.type == "Listed" and r.auction == a.id and r.side == "guild" then table.remove(journal, j) end
+  end
+  a.guildQty = a.guildQty - part.qty
+  local copy = ListingRow(a, "guild", part.qty)
+  copy.lot, copy.donor, copy.struck, copy.copy = lot.id, lot.donor, true, true
+  if a.guildQty == 0 then a.guild = nil end
+  LogListing(a)
+  for j, r in ipairs(journal) do
+    if r.type == "Listed" and r.auction == a.id then table.insert(journal, j, copy) break end
+  end
+end
+
 function ns.Strike(row)
   if not ns.CanStrike(row) then return end
   local guild = ns.db.guilds[row.guild]
-  local lot = row.lot and ns.Find(guild.lots, row.lot)
+  local lot, at = ns.Find(guild.lots, row.lot)
   for _, r in ipairs(Chain(row)) do r.struck = true end
   if lot then
-    for i, other in ipairs(guild.lots) do if other == lot then table.remove(guild.lots, i) break end end
-    guild.struck = guild.struck or {}
-    table.insert(guild.struck, lot)
+    table.insert(guild.struck, table.remove(guild.lots, at))
     for _, a in ipairs(ns.db.auctions) do
       for i = a.guild == row.guild and #a.parts or 0, 1, -1 do
-        local part = a.parts[i]
-        if part.lot == lot.id then
-          table.remove(a.parts, i)
-          a.own, a.ownGuild = a.own or {}, row.guild
-          table.insert(a.own, part)
-          -- the struck row shows this lot's part, also when the auction holds other lots
-          for j = #ns.db.journal, 1, -1 do
-            local r = ns.db.journal[j]
-            if r.type == "Listed" and r.auction == a.id and r.side == "guild" then table.remove(ns.db.journal, j) end
-          end
-          a.guildQty = a.guildQty - part.qty
-          local copy = ListingRow(a, "guild", part.qty)
-          copy.lot, copy.donor, copy.struck, copy.copy = lot.id, lot.donor, true, true
-          if a.guildQty == 0 then a.guild = nil end
-          LogListing(a)
-          for j, r in ipairs(ns.db.journal) do
-            if r.type == "Listed" and r.auction == a.id then table.insert(ns.db.journal, j, copy) break end
-          end
-        end
+        if a.parts[i].lot == lot.id then StrikePart(a, i, lot, row.guild) end
       end
     end
-  elseif row.type == "Withdrawn" and guild.withdrawn and guild.withdrawn[row.key] then
+  elseif row.type == "Withdrawn" and guild.withdrawn[row.key] then
     -- never tagged: no longer waiting to be
     local w = guild.withdrawn[row.key]
     row.out = math.min(w.qty, row.qty)
@@ -622,61 +712,63 @@ function ns.Strike(row)
   ns.Changed()
 end
 
--- undo it, with everything that happened to those units since
-function ns.Restore(row)
-  if not row.struck then return end
-  local guild, lot = ns.db.guilds[row.guild], nil
-  for i, other in ipairs(guild.struck or {}) do
-    if other.id == row.lot then lot = table.remove(guild.struck, i) break end
+-- a struck row without a lot
+local function RestoreRow(row, guild)
+  if (row.out or 0) > 0 then
+    local w = guild.withdrawn[row.key]
+      or { qty = 0, link = row.link, name = row.name, vendor = row.vendor, donor = row.donor }
+    guild.withdrawn[row.key] = w
+    w.qty = w.qty + row.out
   end
-  if not lot then
-    row.struck = nil
-    if (row.out or 0) > 0 then
-      guild.withdrawn = guild.withdrawn or {}
-      local w = guild.withdrawn[row.key] or { qty = 0, link = row.link, name = row.name, vendor = row.vendor, donor = row.donor }
-      guild.withdrawn[row.key] = w
-      w.qty = w.qty + row.out
-    end
-    row.out = nil
-    ns.Changed()
-    return
-  end
-  local at = #guild.lots + 1
+  row.struck, row.out = nil, nil
+end
+
+local function RestoreLot(guild, guildKey, at)
+  local lot = table.remove(guild.struck, at)
+  at = #guild.lots + 1
   while at > 1 and guild.lots[at - 1].id > lot.id do at = at - 1 end
   table.insert(guild.lots, at, lot)
   for i = #ns.db.journal, 1, -1 do
     local r = ns.db.journal[i]
-    if r.lot == lot.id and r.guild == row.guild and r.struck then
+    if r.lot == lot.id and r.guild == guildKey and r.struck then
       if r.copy then table.remove(ns.db.journal, i) else r.struck = nil end
-    elseif r.own == lot.id and r.ownGuild == row.guild then
-      r.side, r.guild, r.lot, r.donor, r.own, r.ownGuild = "guild", row.guild, lot.id, lot.donor, nil, nil
+    elseif r.own == lot.id and r.ownGuild == guildKey then
+      r.side, r.guild, r.lot, r.donor, r.own, r.ownGuild = "guild", guildKey, lot.id, lot.donor, nil, nil
     end
   end
   for _, a in ipairs(ns.db.auctions) do
     local moved
-    for i = a.ownGuild == row.guild and #a.own or 0, 1, -1 do
-      local part = a.own[i]
-      if part.lot == lot.id then
-        table.remove(a.own, i)
+    for i = a.ownGuild == guildKey and #a.own or 0, 1, -1 do
+      if a.own[i].lot == lot.id then
+        local part = table.remove(a.own, i)
         table.insert(a.parts, part)
-        a.guild, a.guildQty, moved = row.guild, a.guildQty + part.qty, true
+        a.guild, a.guildQty, moved = guildKey, a.guildQty + part.qty, true
       end
     end
     if moved then LogListing(a) end
   end
+end
+
+-- undo it, with everything that happened to those units since
+function ns.Restore(row)
+  if not row.struck then return end
+  local guild = ns.db.guilds[row.guild]
+  local _, at = ns.Find(guild.struck, row.lot)
+  if at then RestoreLot(guild, row.guild, at) else RestoreRow(row, guild) end
   ns.Changed()
 end
 
--- gold you put in the guild bank from sales
+-- gold you put in the guild bank from sales. less than 0 is gold it owed you
 function ns.RecordPayment(copper)
   local _, guildKey = ns.Guild()
   if not guildKey then ns.Print("You're not in a guild.") return end
-  Journal({ type = "Paid to guild", side = "guild", guild = guildKey, name = "Gold", qty = 1, paid = copper, net = 0 })
-  ns.Print("Paid %s to the guild bank.", ns.Coins(copper))
+  Journal({ type = copper < 0 and "Paid to you" or "Paid to guild", side = "guild", guild = guildKey, name = "Gold",
+    qty = 1, paid = copper, net = 0 })
+  ns.Print(copper < 0 and "Took %s out of the guild bank." or "Paid %s to the guild bank.", ns.Coins(math.abs(copper)))
   ns.Changed()
 end
 
--- sum journal rows. side is "guild" or "personal"; since and guildKey optional
+-- journal rows added up. side is "guild" or "personal"
 function ns.Totals(side, guildKey, since)
   local t = { sales = 0, units = 0, gross = 0, cut = 0, fees = 0, vendored = 0, net = 0, paid = 0 }
   for _, r in ipairs(ns.db.journal) do
@@ -690,20 +782,19 @@ function ns.Totals(side, guildKey, since)
   return t
 end
 
--- open auctions as ledger rows to show, never saved or counted: the sale is booked from
--- the mail. the guild's units of an auction sell first. returns two lists: sold units
--- whose gold hasn't arrived, and units that are still up for sale
+-- open auctions as ledger rows to show, never saved or counted: the sale is booked from the mail. the guild's
+-- units of an auction sell first. returns two lists: sold units whose gold hasn't arrived, and units still for sale
 function ns.OpenAuctions(side, guildKey)
   local pending, listed = {}, {}
   for _, a in ipairs(ns.db.auctions) do
-    local sold, guild = math.min(a.soldSoon or 0, Remaining(a)), a.guild and ns.db.guilds[a.guild]
+    local sold, yours = math.min(a.soldSoon or 0, ns.Remaining(a)), ns.Remaining(a)
     local up = not a.ended and a.ends > time() -- if not, the rest is in your mail
     local function Add(rows, lot, n)
       if n <= 0 then return end
       local gross = math.floor(a.unit * n)
       local cut = math.floor(gross * ns.Cut(a.neutral))
-      rows[#rows + 1] = { type = "Sale", pending = rows == pending, key = a.key, link = a.link, name = a.name, qty = n,
-        gross = gross, cut = cut, net = gross - cut, donor = lot and lot.donor }
+      rows[#rows + 1] = { type = "Sale", pending = rows == pending, key = a.key, link = a.link, name = a.name,
+        qty = n, gross = gross, cut = cut, net = gross - cut, donor = lot and lot.donor }
     end
     local function Split(lot, units, show)
       local n = math.min(units, sold)
@@ -712,17 +803,14 @@ function ns.OpenAuctions(side, guildKey)
       Add(pending, lot, n)
       if up then Add(listed, lot, units - n) end
     end
-    local yours = Remaining(a)
     for _, part in ipairs(a.parts) do
       yours = yours - part.left
-      Split(guild and ns.Find(guild.lots, part.lot), part.left, side == "guild" and a.guild == guildKey)
+      Split(Lot(a.guild, part.lot), part.left, side == "guild" and a.guild == guildKey)
     end
     Split(nil, yours, side == "personal")
   end
   return pending, listed
 end
-
-function ns.PendingSales(side, guildKey) return (ns.OpenAuctions(side, guildKey)) end
 
 function ns.OwedToGuild()
   local guildKey = ns.GuildKey()

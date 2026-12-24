@@ -1,5 +1,3 @@
-# run this by hand (actions > curseforge > run workflow) to send a released tag to curseforge.
-# needs the secret CF_API_KEY and the variable CF_PROJECT_ID
 name: curseforge
 on:
   workflow_dispatch:
@@ -23,7 +21,7 @@ jobs:
         with:
           ref: refs/tags/${{ inputs.tag }}
           fetch-depth: 0
-      - name: just the addon, without the windows helper and the gif
+      - name: just the addon, without the windows helper
         run: sh .github/curseforge.sh
       - uses: BigWigsMods/packager@v2
         with:

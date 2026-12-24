@@ -5,6 +5,8 @@ move-folders:
   SweatyGuildAccountant/SweatyGuildAccountant: SweatyGuildAccountant
   SweatyGuildAccountant/SweatyGuildAccountant_Data: SweatyGuildAccountant_Data
 
+manual-changelog: CHANGELOG.md
+
 ignore:
   - docs
   - tests

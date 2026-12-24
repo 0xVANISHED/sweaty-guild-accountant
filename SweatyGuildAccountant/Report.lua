@@ -1,26 +1,71 @@
--- the discord report, the copy/paste sheets, and the export that the desktop script picks up
+-- the Discord report, the sheets to copy, and the export the desktop script picks up
 local _, ns = ...
 
+local WEEK = 7 * 86400
 local DISCORD_LIMIT = 2000
-local MAX_ITEMS = 12
-local WIDTH = 34 -- wider than this and a phone wraps it
+local WIDTH = 38 -- a phone wraps it at about 40
 
-local function Today() local d = date("*t") return time({ year = d.year, month = d.month, day = d.day, hour = 0 }) end
 local function Day(t) return date("%b %d, %Y", t) end
-local RANGES = {
-  today = { since = Today, title = function() return Day(time()) end },
-  week = { since = function() return time() - 7 * 86400 end, title = function(since) return Day(since) .. " to " .. Day(time()) end },
-  all = { since = function() return 0 end, title = function() return "from the start to " .. Day(time()) end },
-}
 
-local function Length(s) return strlenutf8 and strlenutf8(s) or #s end
-local function Cut(s)
-  if Length(s) <= WIDTH then return s end
-  return s:sub(1, WIDTH - 2):gsub("[\192-\255][\128-\191]*$", "") .. ".." -- don't leave half an é
+-- Windows says "Pacific Standard Time", a Mac says PST. anywhere else it's hours from UTC
+local US_ZONES = { Pacific = "P", Mountain = "M", Central = "C", Eastern = "E" }
+local function Zone()
+  local name, now = date("%Z"), time()
+  local zone, kind = name:match("^(%a+) ([SD])%a+ Time$")
+  if US_ZONES[zone] then return US_ZONES[zone] .. kind .. "T" end
+  if name:find("^%u%u%u%u?$") then return name end
+  local utc = date("!*t", now)
+  utc.isdst = date("*t", now).isdst
+  local minutes = (now - time(utc)) / 60
+  if minutes == 0 then return "UTC" end
+  local h, m = math.floor(math.abs(minutes) / 60), math.abs(minutes) % 60
+  return "UTC" .. (minutes < 0 and "-" or "+") .. h .. (m > 0 and ":" .. m or "")
 end
 
--- add rows up per item, highest amount first. returns the list and the total.
--- field says which amount: "gross" is what the buyer paid, "net" is after the cut
+-- when it starts, and what it's called
+local function Range(name)
+  if name == "today" then
+    local d = date("*t")
+    return time({ year = d.year, month = d.month, day = d.day, hour = 0 }), Day(time())
+  end
+  if name == "all" then return 0, "from the start to " .. Day(time()) end
+  local hours = name:match("^(%d+)h$")
+  if hours then return time() - hours * 3600, ("last %d hours, %s"):format(hours, Day(time())) end
+  local since = time() - WEEK
+  return since, Day(since) .. " to " .. Day(time())
+end
+
+local function Length(s) return select(2, s:gsub("[^\128-\191]", "")) end -- characters, not bytes
+local function Cut(s, width)
+  if Length(s) <= width then return s end
+  repeat s = s:gsub("[^\128-\191][\128-\191]*$", "") until Length(s) <= width - 3
+  return s:gsub(" +$", "") .. "..."
+end
+
+-- the total's big digits, 0 to 9. a code block has one font size, so they're drawn
+local BIG = {
+  { "▄▄▄", "▄▄ ", "▄▄▄", "▄▄▄", "▄ ▄", "▄▄▄", "▄▄▄", "▄▄▄", "▄▄▄", "▄▄▄" },
+  { "█ █", " █ ", "▄▄█", "▄▄█", "█▄█", "█▄▄", "█▄▄", "  █", "█▄█", "█▄█" },
+  { "█▄█", "▄█▄", "█▄▄", "▄▄█", "  █", "▄▄█", "█▄█", "  █", "█▄█", "▄▄█" },
+}
+local function BigMoney(copper)
+  local lines = {}
+  for i, row in ipairs(BIG) do
+    lines[i] = ns.Money(copper):gsub(".", function(c)
+      if tonumber(c) then return row[c + 1] .. " " end
+      if c == "-" then return i == 2 and "▄▄ " or "   " end
+      if c == " " then return "  " end
+      return i == 3 and c or " "
+    end)
+  end
+  local width = Length(lines[3])
+  if width > WIDTH then return BigMoney(copper - math.fmod(copper, 10000)) end -- that much gold, no room for silver
+  for i, line in ipairs(lines) do lines[i] = (" "):rep(math.floor((WIDTH - width) / 2)) .. line:gsub(" +$", "") end
+  return lines
+end
+
+-- add rows up per item, highest amount first. returns the list and the total
+-- field = which amount: "gross" is what the buyer paid, "net" is after the cut
 local function PerItem(rows, field)
   local byName, list, total = {}, {}, 0
   for _, r in ipairs(rows) do
@@ -32,45 +77,46 @@ local function PerItem(rows, field)
     end
     item.qty, item.amount, total = item.qty + r.qty, item.amount + r[field], total + r[field]
   end
-  table.sort(list, function(a, b) if a.amount ~= b.amount then return a.amount > b.amount end return a.name < b.name end)
+  table.sort(list, function(a, b)
+    if a.amount ~= b.amount then return a.amount > b.amount end
+    return a.name < b.name
+  end)
   return list, total
 end
+
+local function IsSale(r) return r.type == "Sale" or r.type == "Vendored" end
+local function InLedger(r, side, guildKey) return r.side == side and (side ~= "guild" or r.guild == guildKey) end
 
 local function ItemsSold(side, guildKey, since)
   local rows = {}
   for _, r in ipairs(ns.db.journal) do
-    if r.side == side and not r.struck and (side ~= "guild" or r.guild == guildKey) and r.t >= since and (r.type == "Sale" or r.type == "Vendored") then
-      rows[#rows + 1] = r
-    end
+    if InLedger(r, side, guildKey) and IsSale(r) and not r.struck and r.t >= since then rows[#rows + 1] = r end
   end
   return (PerItem(rows, "gross"))
 end
 
--- what each donor's items made for the guild, after cuts and lost deposits, in the
--- period and in all. adds up to the guild's profit: UNKNOWN takes the rest.
--- { { name, now, all, items = what sold in the period } }, best of the period first
+-- what each donor's items made for the guild, after cuts and lost deposits. adds up to the guild's profit:
+-- UNKNOWN takes the rest. { { name, now = since then, all, sold = anything since then } }, best first
 local UNKNOWN = "Unknown"
 local function DonorTotals(guildKey, since)
   local byName, list = {}, {}
   for _, r in ipairs(ns.db.journal) do
-    if r.side == "guild" and not r.struck and r.guild == guildKey and (r.type == "Sale" or r.type == "Vendored" or (r.fee or 0) > 0) then
+    if InLedger(r, "guild", guildKey) and not r.struck and (IsSale(r) or (r.fee or 0) > 0) then
       local name = ns.ShortName(r.donor) or UNKNOWN
       local d = byName[name]
       if not d then
-        d = { name = name, now = 0, all = 0, sold = {} }
+        d = { name = name, now = 0, all = 0 }
         byName[name] = d
         list[#list + 1] = d
       end
       d.all = d.all + (r.net or 0)
       if r.t >= since then
         d.now = d.now + (r.net or 0)
-        if r.type ~= "Lost deposit" and r.qty > 0 then d.sold[#d.sold + 1] = r end
+        d.sold = d.sold or IsSale(r)
       end
     end
   end
-  for _, d in ipairs(list) do d.items = PerItem(d.sold, "net") end
   table.sort(list, function(a, b)
-    if (a.name == UNKNOWN) ~= (b.name == UNKNOWN) then return b.name == UNKNOWN end
     if a.now ~= b.now then return a.now > b.now end
     if a.all ~= b.all then return a.all > b.all end
     return a.name < b.name
@@ -78,135 +124,237 @@ local function DonorTotals(guildKey, since)
   return list
 end
 
--- a receipt for Discord, in a code block so it lines up. always fits in one message
-function ns.DiscordReport(rangeName, side)
-  side = side or "guild"
-  local range = RANGES[rangeName] or RANGES.week
-  local since = range.since()
-  local guildKey = ns.GuildKey()
-  if side == "guild" and not guildKey then return "You're not in a guild." end
-  local t = ns.Totals(side, guildKey, since)
-  local items = ItemsSold(side, guildKey, since)
-  local pending, open = ns.OpenAuctions(side, guildKey)
-  local _, inTheMail = PerItem(pending, "net")
-  local listed, listedTotal = PerItem(open, "net")
-  local donors = side == "guild" and DonorTotals(guildKey, since) or {}
-  local everyDonor = ns.db.settings.reportDonors
-
-  local out
-  local function Add(s) out[#out + 1] = s end
-  local function Rule(c) Add(c:rep(WIDTH)) end
-  local function Center(s) s = Cut(s) Add((" "):rep(math.floor((WIDTH - Length(s)) / 2)) .. s) end
-  -- label on the left, gold on the right. a long label gets its own line, like on a real one
-  local function Line(label, copper)
-    local gold = ns.Money(copper)
-    local gap = WIDTH - Length(label) - #gold
-    if gap < 1 then
-      Add(Cut(label))
-      label, gap = "", WIDTH - #gold
-    end
-    Add(label .. (" "):rep(gap) .. gold)
-  end
-  local function Items(list, most)
-    for i = 1, math.min(most, #list) do Line(("%dx %s"):format(list[i].qty, list[i].name), list[i].amount) end
-    local rest = 0
-    for i = most + 1, #list do rest = rest + list[i].amount end
-    if #list > most then Line(("+ %d more"):format(#list - most), rest) end
-  end
-
-  -- sorted by name and not by amount. this is a thank you, not a leaderboard
-  local function BigUps(most, withItems)
-    local shown, more, unsold = {}, { n = 0, now = 0 }, { n = 0, now = 0 }
-    for _, d in ipairs(donors) do
-      local into = d.name ~= UNKNOWN and d.all <= 0 and unsold or #shown >= most and more
-      if into then into.n, into.now = into.n + 1, into.now + d.now else shown[#shown + 1] = d end
-    end
-    table.sort(shown, function(a, b)
-      if (a.name == UNKNOWN) ~= (b.name == UNKNOWN) then return b.name == UNKNOWN end
-      return a.name < b.name
-    end)
-    Rule("-")
-    Center("BIG UPS TO")
-    for _, d in ipairs(shown) do
-      Line(d.name == UNKNOWN and "no idea who" or d.name, d.now)
-      if withItems then
-        for i = 1, math.min(3, #d.items) do Add(Cut(("  %dx %s"):format(d.items[i].qty, d.items[i].name))) end
-        if #d.items > 3 then Add(("  + %d more"):format(#d.items - 3)) end
-      end
-      if d.all ~= d.now then Add("  " .. ns.Money(d.all) .. " all time") end
-    end
-    if more.n > 0 then Line(("+ %d more"):format(more.n), more.now) end
-    if unsold.now ~= 0 then Line("not sold yet", unsold.now) end
-    if since > 0 then Line("all of us, all time", ns.Totals(side, guildKey).net) end
-  end
-
-  local function Names()
-    local names = {}
-    for _, d in ipairs(donors) do if #d.items > 0 and d.name ~= UNKNOWN then names[#names + 1] = d.name end end
-    table.sort(names)
-    if #names == 0 or #names > 15 then return end
-    Rule("-")
-    Center("BIG UPS TO")
-    for _, name in ipairs(names) do Center(name) end
-  end
-
-  local function Build(maxItems, maxDonors, withItems, maxListed)
-    out = { "```" }
-    Center("SWEATY GUILD ACCOUNTANT")
-    Center(side == "guild" and guildKey or "my own stuff")
-    Center(range.title(since))
-    Rule("=")
-    if #items == 0 then Center("nothing sold. sweating.") end
-    Items(items, maxItems)
-    Rule("-")
-    if t.gross > 0 then Line("auction house", t.gross) end
-    if t.vendored > 0 then Line("vendor", t.vendored) end
-    if t.cut > 0 then Line("auction house cut", -t.cut) end
-    if t.fees > 0 then Line("lost deposits", -t.fees) end
-    Rule("-")
-    Line(side == "guild" and "GUILD MADE" or "I MADE", t.net)
-    if side == "guild" then
-      local owed = ns.OwedToGuild()
-      if t.paid > 0 then Line("paid to the bank", t.paid) end
-      if owed > 0 then Line("still owe the bank", owed) end
-      if owed < 0 then Line("the bank owes me", -owed) end
-    end
-    if inTheMail > 0 or #listed > 0 then
-      Rule("-")
-      Center("NOT COUNTED YET")
-      if inTheMail > 0 then Line("sold, gold's in the mail", inTheMail) end
-      if #listed > 0 then
-        Add("still up for sale:")
-        if maxListed > 0 then Items(listed, maxListed) end
-        Line("if it all sells", listedTotal)
-      end
-    end
-    if everyDonor and #donors > 0 then BigUps(maxDonors, withItems) else Names() end
-    Rule("=")
-    Center("no refunds. keep adding garbage.")
-    Add("```")
-    return table.concat(out, "\n")
-  end
-
-  -- too long for one message? shorten the item lists, then drop what each donor
-  -- gave, then the smaller donors
-  local n, people, withItems, up = MAX_ITEMS, #donors, true, MAX_ITEMS
-  local text = Build(n, people, withItems, up)
-  while Length(text) > DISCORD_LIMIT do
-    if up > 3 and up >= n then up = up - 1
-    elseif n > (everyDonor and 5 or 0) then n = n - 1
-    elseif everyDonor and withItems then withItems = false
-    elseif everyDonor and people > 1 then people = people - 1
-    elseif up > 0 then up = up - 1
-    else break end
-    text = Build(n, people, withItems, up)
-  end
-  return text
+-- on the auction house, or at a vendor if that's more
+local function Worth(link)
+  local worth = ns.Worth(link)
+  return math.max(worth.now or 0, worth.vendor)
 end
 
--- sheets
--- a sheet is a list of rows. the header row marks column types for the desktop
--- script: "~g" gold, "~i" whole number, nothing for text
+-- what every tab you can see is worth. { { name, value } }, total
+local function BankWorth()
+  local tabs, total = {}, 0
+  for i, t in ipairs(ns.BankTabs()) do
+    local value = 0
+    for slot = 1, ns.SLOTS do
+      local _, qty, _, link = ns.BankSlot(t.tab, slot)
+      if link then value = value + (qty or 1) * Worth(link) end
+    end
+    tabs[i], total = { name = t.name, value = value }, total + value
+  end
+  return tabs, total
+end
+
+-- there's no price until the game has loaded the item, so ask for them early
+ns.On("PLAYER_LOGIN", function()
+  for _, guild in pairs(ns.db.guilds) do
+    for _, tab in pairs(guild.bank) do
+      for _, item in pairs(tab.items) do ns.VendorPrice(item[1]) end
+    end
+    for _, log in pairs(guild.log) do
+      for _, r in ipairs(log) do if r.link then ns.VendorPrice(r.link) end end
+    end
+  end
+end)
+
+local out -- the receipt's lines so far
+local function Add(s) out[#out + 1] = s end
+local function Rule(c) Add(c:rep(WIDTH)) end
+
+local function Center(s)
+  s = Cut(s, WIDTH)
+  Add((" "):rep(math.floor((WIDTH - Length(s)) / 2)) .. s)
+end
+
+local function Sides(left, right)
+  left = Cut(left, WIDTH - #right - 1)
+  Add(left .. (" "):rep(WIDTH - Length(left) - #right) .. right)
+end
+
+local function Line(label, copper) Sides(label, ns.Money(copper)) end
+
+-- best first, so what doesn't fit is the small stuff
+local function List(rows, most, Label)
+  local rest = 0
+  for i, row in ipairs(rows) do
+    local amount = row.amount or row.now
+    if i <= most then Line(Label(row, i), amount) else rest = rest + amount end
+  end
+  if #rows > most then Line(("    + %d more"):format(#rows - most), rest) end
+end
+local function Item(item) return ("%3d %s"):format(item.qty, item.name) end
+local function Donor(d) return "* " .. (d.name == UNKNOWN and "no idea who" or d.name) end
+
+local function NotCounted(report, most)
+  Rule("-")
+  Center("NOT COUNTED YET")
+  if #report.listed > 0 then
+    Sides("QTY ITEM", "AMOUNT")
+    List(report.listed, most.listed, Item)
+    Line("    if it all sells", report.listedTotal)
+  end
+  if report.inTheMail > 0 then Line("    sold, in the mail", report.inTheMail) end
+end
+
+local function InTheBank(report)
+  local seen = ns.LastLook()
+  Rule("-")
+  Center("IN THE GUILD BANK")
+  if seen and Day(seen) ~= Day(time()) then Center("last seen " .. Day(seen)) end
+  Sides("TAB", "WORTH")
+  for _, t in ipairs(report.bank) do Line(t.name, t.value) end
+  Line("all of it", report.bankTotal)
+end
+
+local function Total(report)
+  local t, sold = report.totals, #report.items > 0
+  local toll = t.cut + t.fees
+  Rule("=")
+  if t.gross > 0 and t.vendored > 0 then
+    Line("Auction House", t.gross)
+    Line("Vendor", t.vendored)
+  end
+  if sold then Line("SUBTOTAL", t.gross + t.vendored) end
+  if toll > 0 then Line("Troll Toll (AH fees)", -toll) end
+  if sold or toll > 0 then Rule("=") end
+  Center("TOTAL")
+  for _, line in ipairs(BigMoney(t.net)) do Add(line) end
+  Add("")
+  Rule("=")
+  Line(report.guildKey and "GUILD MADE" or "I MADE", t.net)
+  if report.guildKey then
+    local owed = ns.OwedToGuild()
+    if t.paid > 0 then Line("paid the homies", t.paid) end
+    if t.paid < 0 then Line("the homies paid me", -t.paid) end
+    if owed > 0 then Line("still owe the homies", owed) end
+    if owed < 0 then Line("the homies owe me", -owed) end
+  end
+end
+
+-- most = how many { items, listed, donors } to show
+local function Receipt(report, most)
+  out = { "```" }
+  Center("SWEATY GUILD ACCOUNTANT")
+  Center(report.guildKey or "my own stuff")
+  Center(report.title)
+  Add("")
+  Sides("CASHIER: " .. (ns.ShortName(UnitName("player")) or "?"), date("%I:%M %p ") .. Zone())
+  Rule("=")
+  if #report.items == 0 then
+    Center("nothing sold. sweating.")
+  else
+    Sides("QTY ITEM", "AMOUNT")
+    List(report.items, most.items, Item)
+  end
+  if report.inTheMail > 0 or #report.listed > 0 then NotCounted(report, most) end
+  if #report.bank > 0 then InTheBank(report) end
+  if report.thanks then
+    Rule("-")
+    Center("BIG UPS TO")
+    List(report.donors, most.donors, Donor)
+  end
+  Total(report)
+  Rule("=")
+  local sold = 0
+  for _, item in ipairs(report.items) do sold = sold + item.qty end
+  Center("# ITEMS SOLD " .. sold)
+  Center("no refunds. keep juicein' the bank")
+  Add("```")
+  return table.concat(out, "\n")
+end
+
+local function Board(report, most)
+  local function Place(row, i) return ("%2d %s"):format(i, row.name) end
+  out = { "```" }
+  Center("SWEATY GUILD ACCOUNTANT")
+  Center(report.guildKey)
+  Center("LEADERBOARD")
+  Center("since " .. Day(report.since))
+  Rule("=")
+  Center("MONEY MAKERS")
+  if #report.made == 0 and report.unknown <= 0 then Center("nothing sold. sweating.")
+  else Sides(" # WHOSE STUFF SOLD", "MADE") end
+  List(report.made, most.made, Place)
+  if report.unknown > 0 then Line(" - no idea who", report.unknown) end
+  if #report.gave > 0 then
+    Rule("-")
+    Center("BIGGEST GIVERS")
+    Sides(" # GOLD AND ITEMS", "GAVE")
+    List(report.gave, most.gave, Place)
+  end
+  Rule("=")
+  Center("keep juicein' the bank")
+  Add("```")
+  return table.concat(out, "\n")
+end
+
+-- always one message. too long? take lines off the longest of these lists
+local function Fit(Draw, report, lists)
+  local most = {}
+  for _, list in ipairs(lists) do most[list] = math.min(#report[list], 50) end -- more than 50 never fit
+  while true do
+    local text = Draw(report, most)
+    local longest = lists[1]
+    for _, list in ipairs(lists) do if most[list] > most[longest] then longest = list end end
+    if Length(text) <= DISCORD_LIMIT or most[longest] == 0 then return text end
+    most[longest] = most[longest] - 1
+  end
+end
+
+-- all time: whose items made the most, and who gave the most in all: that, gold, and what didn't get sold
+local function Leaderboard(guildKey)
+  local made, gave, byName, unknown = {}, {}, {}, 0
+  local function Give(name, amount)
+    if not byName[name] then
+      byName[name] = { name = name, amount = 0 }
+      gave[#gave + 1] = byName[name]
+    end
+    byName[name].amount = byName[name].amount + amount
+  end
+  for _, d in ipairs(DonorTotals(guildKey, 0)) do
+    if d.name == UNKNOWN then unknown = d.all
+    else
+      if d.sold then made[#made + 1] = d end
+      Give(d.name, d.all)
+    end
+  end
+  local gifts, since = ns.Gifts()
+  for name, gift in pairs(gifts) do
+    Give(name, gift.gold)
+    for link, qty in pairs(gift.items) do Give(name, qty * Worth(link)) end
+  end
+  for i = #gave, 1, -1 do if gave[i].amount <= 0 then table.remove(gave, i) end end
+  table.sort(gave, function(a, b)
+    if a.amount ~= b.amount then return a.amount > b.amount end
+    return a.name < b.name
+  end)
+  local report = { guildKey = guildKey, since = since, made = made, gave = gave, unknown = unknown }
+  return Fit(Board, report, { "gave", "made" })
+end
+
+-- a receipt in a code block, so it lines up
+function ns.DiscordReport(rangeName, side)
+  side = side or "guild"
+  local guildKey = side == "guild" and ns.GuildKey() or nil
+  if side == "guild" and not guildKey then return "You're not in a guild." end
+  if guildKey and rangeName == "leaderboard" then return Leaderboard(guildKey) end
+  local since, title = Range(rangeName)
+  local pending, open = ns.OpenAuctions(side, guildKey)
+  local report = { guildKey = guildKey, title = title, totals = ns.Totals(side, guildKey, since),
+    items = ItemsSold(side, guildKey, since), donors = {}, bank = {} }
+  if guildKey then report.bank, report.bankTotal = BankWorth() end
+  report.listed, report.listedTotal = PerItem(open, "net")
+  report.inTheMail = select(2, PerItem(pending, "net"))
+  for _, d in ipairs(guildKey and DonorTotals(guildKey, since) or {}) do
+    if d.sold then
+      table.insert(report.donors, d)
+      report.thanks = report.thanks or d.name ~= UNKNOWN
+    end
+  end
+  return Fit(Receipt, report, { "listed", "items", "donors" })
+end
+
+-- a sheet is a list of rows. the header row marks column types for the desktop script:
+-- "~g" gold, "~i" whole number, nothing for text
 
 local function Gold(copper)
   if not copper then return "" end
@@ -216,14 +364,16 @@ end
 local function Stamp(t) return date("%Y-%m-%d %H:%M", t) end
 
 local function JournalSheet(side, guildKey)
-  local rows = { { "Date", "What", "Item", "Qty~i", "Sale price~g", "AH cut~g", "Lost deposit~g", "Net~g", "Paid to guild~g",
-    "Vendor price each~g", "Donated by", "Note", "Character", "Listed at each~g", "Deposit held~g", "Listed for" } }
+  local rows = { { "Date", "What", "Item", "Qty~i",
+    "Sale price~g", "AH cut~g", "Lost deposit~g", "Net~g", "Paid to guild~g", "Vendor price each~g",
+    "Donated by", "Note", "Character", "Listed at each~g", "Deposit held~g", "Listed for" } }
   for _, r in ipairs(ns.db.journal) do
-    if r.side == side and (side ~= "guild" or r.guild == guildKey) then
+    if InLedger(r, side, guildKey) then
       -- struck rows keep their place without amounts, so the columns still add up
       local g = r.struck and {} or r
-      rows[#rows + 1] = { Stamp(r.t), (r.struck and "Struck: " or "") .. r.type, r.name, r.qty, Gold(g.gross), Gold(g.cut), Gold(g.fee), Gold(g.net), Gold(g.paid),
-        Gold(g.vendor), ns.ShortName(r.donor) or "", r.note or "", ns.ShortName(r.char) or "",
+      rows[#rows + 1] = { Stamp(r.t), (r.struck and "Struck: " or "") .. r.type, r.name, r.qty,
+        Gold(g.gross), Gold(g.cut), Gold(g.fee), Gold(g.net), Gold(g.paid), Gold(g.vendor),
+        ns.ShortName(r.donor) or "", r.note or "", ns.ShortName(r.char) or "",
         Gold(g.unit), Gold(g.deposit), r.hours and ("%dh"):format(r.hours) or "" }
     end
   end
@@ -238,68 +388,77 @@ local function LotStatus(lot)
 end
 
 local function ItemsSheet(guild)
-  local rows = { { "Taken", "Item", "Status", "Qty taken~i", "Qty sold~i", "Listings~i", "Sales~g", "AH cut~g", "Lost deposits~g", "Profit~g",
+  local rows = { { "Taken", "Item", "Status", "Qty taken~i", "Qty sold~i", "Listings~i",
+    "Sales~g", "AH cut~g", "Lost deposits~g", "Profit~g",
     "Vendor would pay~g", "Better than vendor~g", "Donated by" } }
   for _, lot in ipairs(guild.lots) do
     local profit = lot.gross - lot.cut - lot.fees
     local done = lot.sold + lot.vendored
     local vendor = lot.vendor * done
-    rows[#rows + 1] = { Stamp(lot.t), lot.name, LotStatus(lot), lot.taken, done, lot.tries, Gold(lot.gross), Gold(lot.cut), Gold(lot.fees),
-      Gold(profit), Gold(vendor), done > 0 and Gold(profit - vendor) or "", ns.ShortName(lot.donor) or "" }
+    rows[#rows + 1] = { Stamp(lot.t), lot.name, LotStatus(lot), lot.taken, done, lot.tries,
+      Gold(lot.gross), Gold(lot.cut), Gold(lot.fees), Gold(profit),
+      Gold(vendor), done > 0 and Gold(profit - vendor) or "", ns.ShortName(lot.donor) or "" }
   end
   return rows
 end
 
 local function DonorsSheet(guildKey)
   local rows = { { "Donor", "Last 7 days~g", "All time~g" } }
-  for _, d in ipairs(DonorTotals(guildKey, RANGES.week.since())) do rows[#rows + 1] = { d.name, Gold(d.now), Gold(d.all) } end
+  for _, d in ipairs(DonorTotals(guildKey, time() - WEEK)) do rows[#rows + 1] = { d.name, Gold(d.now), Gold(d.all) } end
   return rows
 end
 
-local WHAT = { deposit = "Deposited", withdraw = "Withdrew", move = "Moved", repair = "Repairs", withdrawForTab = "Withdrew to buy a tab",
-  buyTab = "Bought a tab", depositSummary = "Guild reward", buyRename = "Guild rename", refundRename = "Guild rename refund" }
+-- the names the guild bank's own log uses
+local WHAT = {
+  deposit = "Deposited", withdraw = "Withdrew", move = "Moved", repair = "Repairs",
+  withdrawForTab = "Withdrew to buy a tab", buyTab = "Bought a tab", depositSummary = "Guild reward",
+  buyRename = "Guild rename", refundRename = "Guild rename refund",
+}
 
--- everything the guild bank's own log told us, newest first
 local function BankSheet(guild)
-  local rows, list = { { "Date (to the hour)", "Who", "What", "Item", "Qty~i", "Tab", "Moved from", "Moved to" } }, {}
+  local rows = { { "Date (to the hour)", "Who", "What", "Item", "Qty~i", "Tab", "Moved from", "Moved to" } }
   local function Tab(i) return i and (guild.tabs[i] or "Tab " .. i) or "" end
-  for tab, log in pairs(guild.log or {}) do
-    for i, r in ipairs(log) do list[#list + 1] = { r = r, tab = tab, i = i } end
+  local lines = {}
+  for tab, log in pairs(guild.log) do
+    for i, r in ipairs(log) do lines[#lines + 1] = { r = r, tab = tab, i = i } end
   end
-  table.sort(list, function(a, b)
+  table.sort(lines, function(a, b)
     if a.r.t ~= b.r.t then return a.r.t > b.r.t end
     if a.tab ~= b.tab then return a.tab < b.tab end
     return a.i > b.i
   end)
-  for _, e in ipairs(list) do
-    local r = e.r
+  for _, line in ipairs(lines) do
+    local r = line.r
     local moved = r.kind == "move"
-    rows[#rows + 1] = { Stamp(r.t), ns.ShortName(r.name) or "Unknown", WHAT[r.kind] or r.kind, ns.ItemName(r.link) or r.key and "Item " .. r.key or "Unknown",
-      r.qty or "", Tab(e.tab), moved and Tab(r.from) or "", moved and Tab(r.to) or "" }
+    rows[#rows + 1] = { Stamp(r.t), ns.ShortName(r.name) or UNKNOWN, WHAT[r.kind] or r.kind,
+      ns.ItemName(r.link) or r.key and "Item " .. r.key or UNKNOWN, r.qty or "",
+      Tab(line.tab), moved and Tab(r.from) or "", moved and Tab(r.to) or "" }
   end
   return rows
 end
 
 local function BankMoneySheet(guild)
   local rows = { { "Date (to the hour)", "Who", "What", "Amount~g" } }
-  for i = #(guild.moneyLog or {}), 1, -1 do
+  for i = #guild.moneyLog, 1, -1 do
     local r = guild.moneyLog[i]
-    rows[#rows + 1] = { Stamp(r.t), ns.ShortName(r.name) or "Unknown", WHAT[r.kind] or r.kind, Gold(r.amount) }
+    rows[#rows + 1] = { Stamp(r.t), ns.ShortName(r.name) or UNKNOWN, WHAT[r.kind] or r.kind, Gold(r.amount) }
   end
   return rows
 end
 
 local function SummarySheet(side, guildKey, title)
-  local all, week = ns.Totals(side, guildKey), ns.Totals(side, guildKey, RANGES.week.since())
+  local all, week = ns.Totals(side, guildKey), ns.Totals(side, guildKey, time() - WEEK)
   local rows = { { title, "Last 7 days~g", "All time~g" } }
-  local function Add(label, f) rows[#rows + 1] = { label, Gold(f(week)), Gold(f(all)) } end
-  Add("Sold on the auction house", function(t) return t.gross end)
-  Add("Sold to a vendor", function(t) return t.vendored end)
-  Add("Auction house cut", function(t) return -t.cut end)
-  Add("Deposits lost on unsold listings", function(t) return -t.fees end)
-  Add("Profit", function(t) return t.net end)
+  local function Row(label, field, sign)
+    rows[#rows + 1] = { label, Gold(week[field] * (sign or 1)), Gold(all[field] * (sign or 1)) }
+  end
+  Row("Sold on the auction house", "gross")
+  Row("Sold to a vendor", "vendored")
+  Row("Auction house cut", "cut", -1)
+  Row("Deposits lost on unsold listings", "fees", -1)
+  Row("Profit", "net")
   if side == "guild" then
-    Add("Paid into the guild bank", function(t) return t.paid end)
+    Row("Paid into the guild bank", "paid")
     rows[#rows + 1] = { "Still to be paid in", "", Gold(all.net - all.paid) }
   end
   return rows
@@ -322,17 +481,16 @@ function ns.SheetText(side)
   return table.concat(Join(rows, "\t"), "\n")
 end
 
--- addons can't write files, but the game saves this table on logout or /reload.
--- SweatyGuildAccountant_Data/Tools/Export ledger.cmd turns it into spreadsheets.
--- it's one flat list of lines: "#book|file", "#sheet|name", then its rows, and
--- "#text|file" followed by the lines of a Discord report
+-- addons can't write files, but the game saves this table on logout or /reload, and "Export ledger.cmd" turns
+-- it into spreadsheets. it's a flat list of lines: "#book|file", "#sheet|name" and its rows, and "#text|file"
+-- with the lines of a Discord report
 function ns.BuildExport()
-  local out = {}
+  local lines = {}
   local function Book(file, sheets)
-    out[#out + 1] = "#book|" .. file
+    lines[#lines + 1] = "#book|" .. file
     for _, s in ipairs(sheets) do
-      out[#out + 1] = "#sheet|" .. s[1]
-      for _, line in ipairs(Join(s[2], "|")) do out[#out + 1] = line end
+      lines[#lines + 1] = "#sheet|" .. s[1]
+      for _, line in ipairs(Join(s[2], "|")) do lines[#lines + 1] = line end
     end
   end
   local names = {}
@@ -340,7 +498,7 @@ function ns.BuildExport()
   table.sort(names)
   for _, guildKey in ipairs(names) do
     local guild = ns.db.guilds[guildKey]
-    if #guild.lots > 0 or #(guild.struck or {}) > 0 or next(guild.log or {}) then
+    if #guild.lots > 0 or #guild.struck > 0 or next(guild.log) then
       Book(guildKey .. " guild ledger", {
         { "Summary", SummarySheet("guild", guildKey, guild.name) },
         { "Items", ItemsSheet(guild) },
@@ -356,15 +514,16 @@ function ns.BuildExport()
     { "Ledger", JournalSheet("personal") },
   })
   local function Text(file, text)
-    out[#out + 1] = "#text|" .. file
-    for line in (text .. "\n"):gmatch("(.-)\n") do out[#out + 1] = line end
+    lines[#lines + 1] = "#text|" .. file
+    for line in (text .. "\n"):gmatch("(.-)\n") do lines[#lines + 1] = line end
   end
-  if ns.GuildKey() and ns.db.guilds[ns.GuildKey()] then
+  if ns.db.guilds[ns.GuildKey() or ""] then
     local today = date("%Y-%m-%d")
     Text(today .. " Discord report, today", ns.DiscordReport("today"))
     Text(today .. " Discord report, last 7 days", ns.DiscordReport("week"))
+    Text(today .. " Discord leaderboard", ns.DiscordReport("leaderboard"))
   end
-  return out
+  return lines
 end
 
 ns.On("PLAYER_LOGOUT", function() SweatyGuildAccountantExport = ns.BuildExport() end)
