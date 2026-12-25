@@ -1,50 +1,36 @@
-# v1.0.0
+# v1.0.1
 
-new look, a guild bank page that tells you what to sell, and a real receipt for discord.
+a selling page that says what to do with each item, a ledger for every guild, and backups.
+
+## selling
+
+- "to sell" is called selling now
+- **advice** on every item: auction it, vendor it!, or vendor...? when it's close. the guild bank has it too
+- **vendor it** button on every row
+- time left and sell chance are under listed. status just says where the item is
+- **donate** button in my bags: give your own stuff to the guild, with you as the donor
+- undercuts take off 1g an item at most. change it in the settings
 
 ## guild bank
 
-- **grab 'n sell** on every row: takes a stack to sell, shift-click takes all of it. put it back to undo
-- **best to sell** is a stack rank: vendor stuff first, then what the guild won't miss and what makes good money
-- **vendor** says how much less that is than the auction house. click it to sort by that
-- a tab for every bank tab, with what it's worth. also the ones you can't take from
-- somewhere else? you get the last known bank, in a big orange border
+- the bank tabs are on the side of the window now. the one you pick counts for sort bank too
 
-## what stays, what goes
+## more than one guild
 
-- raid stuff stays: flasks and raid food, what goes into them, their recipes, good gear, quest items
-- junk, common scrolls and anything vendors sell: straight to a vendor, whatever it says at the auction house
-- waylaid crates and writs: cheap to fill ranks higher. needs WaylaidCost
-- all the rules we made up are in the [readme](https://github.com/0xVANISHED/sweaty-guild-accountant#general-opinions-and-rules)
+- every guild has its own ledger, logs, reports, protected tabs and sort settings. a main and an alt in the same guild share them
+- leave a guild and its books stay. it got a new name? they move along
+- prices follow the auction house of the character you're on
 
-## sort bank
+## backups
 
-- paint squares to say what goes where, or let auto-assign do it
-- reserved squares: never sold, never sorted
+- new data page in the settings, with every guild you have books for. protected bank tabs are there too
+- back up a guild's books and restore them. changed your mind? undo works for two weeks
+- somebody else takes over the books? send them the backup
+- with the windows helper from github, backups land in your documents by themselves
 
-## to sell
+## settings
 
-- sell chance: how likely all of it sells before the time runs out
-- one cancel button on every auction. the item stays on the list, ready to go up again at a new price
-- **my bags**: sell your own stuff too. same prices, marked mine, never in the guild's books
-- what another addon sells for you as junk counts as sold
+- pick where the window opens by itself: guild bank, your bank, auction house, vendors. and on which page
+- everything about selling is in one section
 
-## ledger
-
-- auction house cut + lost deposits = troll toll
-- pay the homies, or gimmie ma money when the guild owes you
-- whoever put it in first gets the credit, or whoever crafted it. the bank log gets saved, so names don't get lost
-
-## report
-
-- the discord report is a real receipt now: big total, troll toll, what every bank tab is worth
-- today, the last 24, 48 or 72 hours, 7 days or all time
-- leaderboard: whose items made the most, who gave the most
-
-## looks
-
-- every page is new, and they all match: same columns, one text size, one button size
-- the game's look or DaylightUI's, switch it next to the cog
-- only pops up by itself if your guild has a bank
-
-updating from 0.10.0: your ledger and settings carry over.
+updating from 1.0.0: your ledger and settings carry over. spreadsheets and reports now go in a folder for each guild.
