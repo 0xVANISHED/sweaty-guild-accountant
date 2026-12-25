@@ -188,7 +188,10 @@ local function TakenOut()
     for key, n in pairs(guildKey ~= ns.GuildKey() and has or {}) do Add(key, n) end
   end
   for _, r in ipairs(ns.db.journal) do
-    if r.type == "Untagged" and r.char == ns.Me() and not r.struck then Add(r.key, r.qty) end
+    if r.char == ns.Me() and not r.struck then
+      if r.type == "Untagged" then Add(r.key, r.qty) end
+      if r.type == "Put back" and r.lot then Add(r.key, -r.qty) end -- see ns.PutBackUntracked
+    end
   end
   return out
 end
@@ -343,8 +346,22 @@ function ns.ClearWithdrawal(key, qty, log)
   return n
 end
 
+-- how the last units of it left the bank: "Taken" to sell, or "Withdrawn"
+function ns.LastOut(key)
+  local guildKey = ns.GuildKey()
+  for i = #ns.db.journal, 1, -1 do
+    local r = ns.db.journal[i]
+    if r.key == key and r.guild == guildKey and r.char == ns.Me() and not r.struck
+      and (r.type == "Taken" or r.type == "Withdrawn") then
+      return r.type
+    end
+  end
+end
+
 function ns.Vendored(key, qty)
   return RemoveFromHand(key, qty, "vendored", "Vendored", function(lot, n, row)
+    if lot.vendor == 0 then lot.vendor = ns.VendorPrice(lot.link) end -- the item was still loading when you took it
+    row.vendor = lot.vendor
     row.gross, row.net = lot.vendor * n, lot.vendor * n
     lot.gross = lot.gross + row.gross
   end)
@@ -379,6 +396,24 @@ end
 
 -- tagged by mistake, or lost: stop tracking it
 function ns.Untag(key, qty) return RemoveFromHand(key, qty, "returned", "Untagged") end
+
+-- what you untracked is in the bank again. those rows have a lot, the other "Put back" ones don't
+function ns.PutBackUntracked(key, qty)
+  local guild, guildKey = ns.Guild()
+  for _, lot in ipairs(guild and guild.lots or {}) do
+    local n = 0
+    for _, r in ipairs(qty > 0 and lot.key == key and ns.db.journal or {}) do
+      if r.lot == lot.id and r.guild == guildKey and r.char == ns.Me() then
+        n = n + (r.type == "Untagged" and r.qty or r.type == "Put back" and -r.qty or 0)
+      end
+    end
+    n = math.min(n, qty)
+    if n > 0 then
+      JournalMove("Put back", key, lot, n)
+      qty = qty - n
+    end
+  end
+end
 
 local function ListingRow(a, side, qty)
   return { type = "Listed", side = side, guild = side == "guild" and a.guild or nil, auction = a.id,

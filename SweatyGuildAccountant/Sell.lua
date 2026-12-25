@@ -120,7 +120,9 @@ local function Found(sale, rows, other)
     C_Timer.After(1.1, ns.Changed)
   end
   if sale.state == "ready" then SuggestTime(sale) end
-  if sale.fair and not ns.IsWatched(sale.key) then ns.SawPrice(sale.key, sale.neutral, lowest) end
+  if sale.fair and not ns.IsWatched(sale.key) then
+    ns.SawPrice(sale.key, sale.neutral, ns.VendorBait(sale.key, rows[1].unit) or lowest)
+  end
   Judge(sale)
   ns.Changed()
 end

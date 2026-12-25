@@ -160,7 +160,7 @@ function ns.NoteListings(key, rows)
     ns.AddTier(cheapest, r.unit, r.qty, r.mine)
     cheapest[11] = nil
   end
-  local price = real and real.unit or ns.NormalPrice(w.link)
+  local price = real and real.unit or ns.VendorBait(key, rows[1].unit) or ns.NormalPrice(w.link)
   ns.SawPrice(key, w.neutral, price, bait and rows[1].unit, after and after.unit, cheapest)
   ns.WarnUndercut()
 end

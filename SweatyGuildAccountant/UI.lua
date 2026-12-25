@@ -59,6 +59,8 @@ end
 --   columns = { { title, most, align, text(item), sortBy(item), about(), spare }, ... }. a column is as wide as what's
 --     in it, up to most. "Item" also gets the room that's left. about() writes the title's tooltip, and a spare column
 --     is left out on a small screen
+--   coins = text(item) returns gold, silver, copper and a note. each gets its own spot, so coins line up. a spareNote
+--     is left out before names get cut off. a fifth text goes across the coins, instead of them
 --   sort = the column it starts out sorted by. without one, items stay in the order they come in
 --   tooltip(item) writes a row's tooltip, style(row, item) does what isn't text
 --   setup(row) adds things to a new row. what goes at the end sits on row.tail, and tail is how wide that is.
@@ -66,10 +68,24 @@ end
 --   hides = a column with nothing in it isn't there
 -- with list.id(item), a click picks a row: list.picked is its ID, list.item its item
 local PICTURE = 35
+local COIN, GAP = 3, 4 -- how much wider a coin is than the game thinks, and what's between coins
+local function TextWidth(text)
+  local says = text:GetText() or ""
+  return says == "" and 0 or math.ceil(text:GetUnboundedStringWidth()) + 1 + COIN * select(2, says:gsub("|A", ""))
+end
+
+-- texts next to each other
+local function Sum(widths, last)
+  local sum = 0
+  for i = 1, last or #widths do if widths[i] > 0 then sum = sum + (sum > 0 and GAP or 0) + widths[i] end end
+  return sum
+end
+
 local function List(parent, spec)
   local columns = spec.columns
   local list = { rows = {}, sort = spec.sort, descending = true, tail = spec.tail }
-  local headers, widths = {}, {}
+  local headers = {}
+  local widths = {} -- of each text in a column
   local room = 0 -- how wide it was last time
 
   for i, col in ipairs(columns) do
@@ -124,8 +140,12 @@ local function List(parent, spec)
     row.icon:SetPoint("CENTER", row.border)
     row.cells = {}
     for i, col in ipairs(columns) do
-      row.cells[i] = Text(row)
-      row.cells[i]:SetJustifyH(col.align or "LEFT")
+      local texts = {}
+      for t = 1, col.coins and 5 or 1 do
+        texts[t] = Text(row)
+        texts[t]:SetJustifyH(t ~= 4 and col.align or "LEFT")
+      end
+      row.cells[i] = texts
     end
     row.tail = CreateFrame("Frame", nil, row)
     row.tail:SetSize(1, ROW)
@@ -144,7 +164,10 @@ local function List(parent, spec)
     row.icon:SetTexture(item.icon or ns.Icon(item.link))
     local r, g, b = C_Item.GetItemQualityColor(item.link and select(3, C_Item.GetItemInfo(item.link)) or 1)
     row.border:SetColorTexture(r, g, b)
-    for i, col in ipairs(columns) do row.cells[i]:SetText(col.text(item)) end
+    for i, col in ipairs(columns) do
+      local says = { col.text(item) }
+      for t, text in ipairs(row.cells[i]) do text:SetText(says[t] or "") end
+    end
     local picked = list.picked ~= nil and list.id(item) == list.picked
     if picked then list.item = item end
     r, g, b = Look.Accent()
@@ -165,35 +188,46 @@ local function List(parent, spec)
     end)
   end
 
-  -- how wide a column has to be for its title and the first n rows
-  local function Width(i, n)
-    local col = columns[i]
-    if col.title == "" then return col.most end
-    local width = headers[i].label:GetUnboundedStringWidth()
-    for r = 1, n do width = math.max(width, list.rows[r].cells[i]:GetUnboundedStringWidth()) end
-    return math.min(math.ceil(width) + 1, col.most)
+  -- how wide the texts in a column have to be for its title and the first n rows, and no smaller than they were
+  local function Widths(i, n, were, tight)
+    local col, title, now = columns[i], TextWidth(headers[i].label), {}
+    if col.title == "" then return { col.most } end
+    for t = 1, col.coins and 4 or 1 do
+      now[t] = were and were[t] or 0
+      for r = 1, n do now[t] = math.max(now[t], TextWidth(list.rows[r].cells[i][t])) end
+    end
+    if tight and col.spareNote then now[4] = 0 end
+    if col.coins then
+      local across = title
+      for r = 1, n do across = math.max(across, TextWidth(list.rows[r].cells[i][5])) end
+      now[1] = now[1] + math.max(0, across - Sum(now, 3))
+    else now[1] = math.min(math.max(now[1], title), col.most) end
+    return now
   end
 
   local function Blank(i, n)
-    for r = 1, n do if (list.rows[r].cells[i]:GetText() or "") ~= "" then return false end end
+    for r = 1, n do
+      for _, text in ipairs(list.rows[r].cells[i]) do if (text:GetText() or "") ~= "" then return false end end
+    end
     return true
   end
 
-  -- line up the titles and the first n rows, and return how wide that is. opened = you just opened the page, so columns
-  -- can get smaller too
-  local function FitColumns(n, opened)
+  -- line up the titles and the first n rows, and return how wide that is. opened = you just opened the page, so it can
+  -- get smaller too. fresh = so can the columns. tight = without the spare notes
+  local function FitColumns(n, opened, fresh, tight)
     local total, shown = PAD + PICTURE + (list.tail or 0) + PAD, {}
     for i, col in ipairs(columns) do
       shown[i] = not (col.spare and SmallScreen()) and not (spec.hides and Blank(i, n))
       headers[i]:SetShown(shown[i])
-      for r = 1, n do list.rows[r].cells[i]:SetShown(shown[i]) end
+      for r = 1, n do for _, text in ipairs(list.rows[r].cells[i]) do text:SetShown(shown[i]) end end
       if shown[i] then
-        widths[i] = math.max(not opened and widths[i] or 0, Width(i, n))
-        total = total + widths[i] + SPACE
+        widths[i] = Widths(i, n, not fresh and widths[i], tight)
+        total = total + Sum(widths[i]) + SPACE
       end
     end
     local spare = math.max(INNER - 26, not opened and room or 0) - total
     local tooWide = total - (Widest() - 26)
+    if tooWide > 0 and not tight then return FitColumns(n, opened, true, fresh) end
     if tooWide > 0 then spare = -tooWide elseif spare < 0 then spare = 0 end -- too wide: names get cut off
     room = total + spare
 
@@ -201,16 +235,26 @@ local function List(parent, spec)
     for i, col in ipairs(columns) do
       if shown[i] then
         local isItem = col.title == "Item"
-        local picture, width = isItem and PICTURE or 0, widths[i] + (isItem and spare or 0)
+        local picture, more = isItem and PICTURE or 0, isItem and spare or 0
         headers[i]:SetPoint("TOPLEFT", x, 0)
-        headers[i]:SetWidth(picture + width)
+        headers[i]:SetWidth(picture + more + Sum(widths[i], col.coins and 3))
         for r = 1, n do
-          local row = list.rows[r]
+          local row, left = list.rows[r], x + picture
           if isItem then row.border:SetPoint("LEFT", x, 0) end
-          row.cells[i]:SetPoint("LEFT", x + picture, 0)
-          row.cells[i]:SetWidth(width)
+          local across = row.cells[i][5]
+          if across then
+            across:SetPoint("LEFT", left, 0)
+            across:SetWidth(Sum(widths[i], 3))
+          end
+          for t, width in ipairs(widths[i]) do
+            local text = row.cells[i][t]
+            text:SetShown(width > 0)
+            text:SetPoint("LEFT", left - (col.coins and t < 4 and COIN or 0), 0)
+            text:SetWidth(width + more)
+            if width > 0 then left = left + width + GAP end
+          end
         end
-        x = x + picture + width + SPACE
+        x = x + picture + more + Sum(widths[i]) + SPACE
       end
     end
     child:SetWidth(room)
@@ -221,8 +265,8 @@ local function List(parent, spec)
     return room + 26
   end
 
-  -- returns the size it needs
-  function list.Show(items, emptyText, opened)
+  -- returns the size it needs. view = what you're looking at. another one starts with fresh columns
+  function list.Show(items, emptyText, opened, view)
     Sort(items)
     for i, col in ipairs(columns) do Look.Mark(headers[i].label, col == list.sort) end
     list.item = nil
@@ -236,7 +280,8 @@ local function List(parent, spec)
       list.rows[i].item = nil
       list.rows[i]:Hide()
     end
-    local width = FitColumns(#items, opened)
+    local width = FitColumns(#items, opened, opened or view ~= list.view)
+    list.view = view
     child:SetHeight(math.max(1, ROW * #items))
     Scrolled()
     empty:SetText(#items == 0 and emptyText or "")
@@ -337,7 +382,15 @@ end
 
 local function Colored(color, text) return "|c" .. (color or "ff9d9d9d") .. text .. "|r" end
 local function Price(copper) return copper and copper > 0 and ns.Coins(copper) or "-" end
-local function Dim(copper) return (Price(copper):gsub("|cff%x%x%x%x%x%x", "|cff9d9d9d")) end
+local function Gray(text) return (text:gsub("|cff%x%x%x%x%x%x", "|cff9d9d9d")) end
+local function Dim(copper) return Gray(Price(copper)) end
+-- a price for a column with coins. Paint(text) gives it another color
+local function Coins(copper, Paint)
+  if not copper or copper == 0 then return "", "", "-" end
+  local gold, silver, rest = ns.SplitCoins(copper)
+  if Paint then return Paint(gold), Paint(silver), Paint(rest) end
+  return gold, silver, rest
+end
 
 local function NameLink(link) return (ns.Label(link):gsub("|h%[(.-)%]|h", "|h%1|h")) end
 
@@ -347,21 +400,29 @@ local function ItemText(item)
   return item.link and NameLink(item.link) or item.name
 end
 local function Qty(item) return item.qty end
-local function Money(item, copper) return item.gray and Dim(copper) or Price(copper) end
+local function Money(item, copper) return Coins(copper, item.gray and Gray) end
+
+local BAIT = "ffffe066"
 
 -- with the cut next to it, once it has a price
 local function AfterCut(item)
+  if not item.total and item.worth and item.worth.bait then
+    return "", "", "", "", Colored(not item.gray and BAIT, "Bait AH Pricing")
+  end
   local cut = item.total and item.unit and math.floor(item.unit * item.qty + 0.5) - item.total or 0
-  return Money(item, item.total) .. (cut > 0 and Colored(nil, " (-" .. Dim(cut) .. ")") or "")
+  local gold, silver, copper = Money(item, item.total)
+  return gold, silver, copper, cut > 0 and Colored(nil, "(-" .. Dim(cut) .. ")")
 end
 
 -- coins in one color
 local function Tinted(color, text) return Colored(color, (text:gsub("|cff%x%x%x%x%x%x(%d+)|r", "%1"))) end
 
-local function ProfitText(item)
-  if not item.profit then return "" end
-  local coins = ns.Coins(item.profit)
-  return item.profit < 0 and Tinted("ffff6666", coins) or coins
+local function Red(text) return text ~= "" and Tinted("ffff6666", text) or "" end
+local function Yellow(text) return text ~= "" and Tinted(BAIT, text) or "" end
+
+local function NowText(item)
+  local w = item.worth
+  return Coins(w.now or w.bait, item.gray and Gray or w.bait and Yellow)
 end
 
 -- the first name, and how many more there are
@@ -377,7 +438,7 @@ local function DonorOrder(item) return item.mine and "Mine" or item.donors and i
 -- the same on every page that has them
 local ITEM = { title = "Item", most = 250, text = ItemText, sortBy = function(i) return i.name or "" end }
 local QTY = { title = "Qty", most = 40, align = "RIGHT", text = Qty, sortBy = Qty }
-local AFTER_CUT = { title = "After cut", most = 200, align = "RIGHT", text = AfterCut,
+local AFTER_CUT = { title = "After cut", coins = true, spareNote = true, align = "RIGHT", text = AfterCut,
   sortBy = function(i) return i.total or 0 end }
 local DONOR = { title = "Donor", most = 120, text = DonorText, sortBy = DonorOrder, spare = true }
 
@@ -388,15 +449,15 @@ local ADVICE_COLOR = {
 
 -- all of it at a vendor, and how much less that is than at the auction house
 local function VendorText(item)
-  if not item.vendor then return "" end
-  local text = Money(item, item.vendor)
-  if not item.less or item.vendor <= 0 then return text end
+  if not item.vendor then return end
+  local gold, silver, copper = Money(item, item.vendor)
+  if not item.less or item.vendor <= 0 then return gold, silver, copper end
   local near = item.less >= -ns.db.settings.limits.vendor
   local color = item.less >= 0 and ADVICE_COLOR["Vendor it!"] or near and ADVICE_COLOR["Vendor...?"]
-  return text .. Colored(not item.gray and color, (" (%+d%%)"):format(item.less))
+  return gold, silver, copper, Colored(not item.gray and color, ("(%+d%%)"):format(item.less))
 end
 
-local VENDOR = { title = "Vendor", most = 190, align = "RIGHT", text = VendorText,
+local VENDOR = { title = "Vendor", coins = true, align = "RIGHT", text = VendorText,
   sortBy = function(i) return i.less or i.worth and i.worth.vendorOnly and math.huge or -math.huge end,
   about = function()
     GameTooltip:AddLine("What a vendor pays for all of it")
@@ -421,7 +482,9 @@ end
 
 -- a faded row, but not its buttons
 local function Fade(row, alpha)
-  for _, part in ipairs({ row.icon, row.border, unpack(row.cells) }) do part:SetAlpha(alpha) end
+  row.icon:SetAlpha(alpha)
+  row.border:SetAlpha(alpha)
+  for _, texts in ipairs(row.cells) do for _, text in ipairs(texts) do text:SetAlpha(alpha) end end
 end
 
 local function Since(t)
@@ -473,7 +536,13 @@ local function ItemTooltip(item)
   GameTooltip:AddLine(" ")
   if item.score then GameTooltip:AddLine(("Use for the guild: %d of 5"):format(item.score), 1, 0.82, 0) end
   if item.why then Say(item.why) end
-  Fact(w.now and ("Price now, each (%s)"):format(w.from) or "Price now, each", Price(w.now))
+  local now = w.now or w.bait
+  Fact(now and ("Price now, each (%s)"):format(w.from) or "Price now, each",
+    w.bait and Yellow(ns.Coins(now)) or Price(now))
+  if w.bait then
+    local asks = ns.VendorAsks(ns.ItemKey(item.link))
+    Say(("Bait AH Pricing: vendors always have it for %s."):format(ns.Coins(asks)), 1, 0.88, 0.4)
+  end
   Fact(w.usualFrom and ("Usual price, each (%s)"):format(w.usualFrom) or "Usual price, each",
     w.usual and Price(w.usual) or ("%d of 3 days recorded"):format(w.days))
   Fact("Vendor pays, each", Price(w.vendor))
@@ -482,7 +551,7 @@ local function ItemTooltip(item)
   for _, line in ipairs(ns.MarketLines(item.key)) do Fact(line[1], line[2]) end
   local neutral = ns.BetterAtNeutral(item.key, item.qty, w.vendor)
   if neutral then Say(neutral, 0.4, 1, 0.4) end
-  local why = item.advice == "No price" and NoPriceWhy() or ADVICE_WHY[item.advice]
+  local why = item.advice == "No price" and not w.bait and NoPriceWhy() or ADVICE_WHY[item.advice]
   if why and not (item.cheaper and item.advice == "Wait") then
     Say(item.advice .. (item.advice:find("[?!]") and " " or ": ") .. why)
   end
@@ -596,12 +665,12 @@ end
 local BANK_COLUMNS = {
   RANK, ITEM, QTY,
   { title = "Use", most = 34, align = "CENTER", text = UseText, sortBy = function(i) return i.score or 0 end },
-  { title = "Now, each", most = 130, align = "RIGHT", text = function(i) return Money(i, i.worth.now) end,
+  { title = "Now, each", coins = true, align = "RIGHT", text = NowText,
     sortBy = function(i) return i.worth.now or 0 end },
-  { title = "Usual, each", most = 130, align = "RIGHT", text = function(i) return Money(i, i.worth.usual) end,
+  { title = "Usual, each", coins = true, align = "RIGHT", text = function(i) return Money(i, i.worth.usual) end,
     sortBy = function(i) return i.worth.usual or 0 end, spare = true },
   AFTER_CUT, VENDOR,
-  { title = "Likely", most = 130, align = "RIGHT", text = function(i) return Money(i, i.likely) end,
+  { title = "Likely", coins = true, align = "RIGHT", text = function(i) return Money(i, i.likely) end,
     sortBy = function(i) return i.likely or 0 end,
     about = function()
       GameTooltip:AddLine("What all of it likely brings")
@@ -684,7 +753,7 @@ local function BuildBank(page)
       { best and "Likely brings " .. ns.Coins(worth) or "Worth " .. ns.Coins(worth) .. " after the cut" })
     local empty = not nothing and "Nothing here." or ns.AtBank() and "Loading the guild bank..."
       or "Open the guild bank to see what's in it."
-    local width, height = list.Show(items, empty, opened)
+    local width, height = list.Show(items, empty, opened, filter)
     return width, height + TOP + strip
   end
 end
@@ -864,7 +933,7 @@ end
 
 local UNDERCUT = {
   small = { "Green", "ff66ff66" }, real = { "Orange", "ffff9933" }, huge = { "Red", "ffff4040" },
-  bait = { "Yellow", "ffffe066" },
+  bait = { "Yellow", BAIT },
 }
 
 -- the chance to sell, in color and in words
@@ -922,7 +991,9 @@ local function SellTooltip(item)
   end
   ItemTooltip(item)
   if (item.fees or 0) > 0 then Fact("Deposits lost so far", ns.Coins(item.fees)) end
-  if (item.fees or 0) > 0 and item.profit then Fact("Profit after those", ProfitText(item)) end
+  if (item.fees or 0) > 0 and item.profit then
+    Fact("Profit after those", item.profit < 0 and Red(ns.Coins(item.profit)) or ns.Coins(item.profit))
+  end
   if item.unit and not Unlisted(item) then Fact("Your price, each", Price(item.unit)) end
   if item.stage == "listed" then ChanceFacts(item) end
   if item.cheaper then
@@ -977,7 +1048,8 @@ local SELL_FILTERS = {
 local SELL_COLUMNS = {
   { title = "", most = 26, text = function(i) return Unlisted(i) and " " or "" end }, -- room for the tick box
   ITEM, QTY, AFTER_CUT, VENDOR,
-  { title = "Profit", most = 100, align = "RIGHT", text = ProfitText, spare = true,
+  { title = "Profit", coins = true, align = "RIGHT", spare = true,
+    text = function(i) if i.profit then return Coins(i.profit, i.profit < 0 and Red) end end,
     sortBy = function(i) return i.profit or -math.huge end,
     about = function()
       GameTooltip:AddLine("Profit")
@@ -1153,7 +1225,7 @@ local function BuildSell(page)
     local items, filter = Filter(rows)
     AddProfit(items)
     list.tail = filter.tail or CANCEL
-    local width, height = list.Show(items, filter.empty or "Nothing here.", opened)
+    local width, height = list.Show(items, filter.empty or "Nothing here.", opened, filter)
     ShowActions(not ns.sale and list.item)
     return width, height + TOP + panel
   end
@@ -1181,8 +1253,8 @@ end
 
 local function NetText(item)
   local r = item.row
-  if r.net == 0 then return "-" end
-  return Colored(r.pending and "ffffd100" or r.net > 0 and "ff66ff66" or "ffff6666", ns.Coins(r.net))
+  local color = r.pending and "ffffd100" or r.net > 0 and "ff66ff66" or "ffff6666"
+  return Coins(r.net, function(text) return text ~= "" and Colored(color, text) or "" end)
 end
 
 -- a listing's price and deposit are gray, that money hasn't moved
@@ -1193,21 +1265,23 @@ local LEDGER_COLUMNS = {
   { title = "What", most = 110, text = TypeText },
   { title = "Item", most = 250, text = ItemText },
   { title = "Qty", most = 40, align = "RIGHT", text = Qty },
-  { title = "Sale price", most = 130, align = "RIGHT", text = function(i)
+  { title = "Sale price", coins = true, align = "RIGHT", text = function(i)
     local r = i.row
-    return r.type == "Listed" and Dim(r.unit * r.qty) or Price(r.gross or math.abs(r.paid or 0))
+    if r.type == "Listed" then return Coins(r.unit * r.qty, Gray) end
+    return Coins(r.gross or math.abs(r.paid or 0))
   end },
-  { title = "Troll Toll", most = 110, align = "RIGHT",
+  { title = "Troll Toll", coins = true, align = "RIGHT",
     text = function(i)
       local r = i.row
-      return r.type == "Listed" and Dim(r.deposit) or Price((r.cut or 0) + (r.fee or 0))
+      if r.type == "Listed" then return Coins(r.deposit, Gray) end
+      return Coins((r.cut or 0) + (r.fee or 0))
     end,
     about = function()
       GameTooltip:AddLine("Troll Toll")
       Say("What the auction house keeps: its cut and lost deposits.")
       Say(Colored(nil, "Gray: a deposit you get back if it sells."))
     end },
-  { title = "Net", most = 130, align = "RIGHT", text = NetText },
+  { title = "Net", coins = true, align = "RIGHT", text = NetText },
   { title = "Donor", most = 100, text = function(i) return ns.ShortName(i.row.donor) or "" end },
 }
 
@@ -1327,12 +1401,13 @@ local function BuildLedger(page)
     for id, b in pairs(sides) do Look.Pick(b, id == side) end
 
     local all, items = LedgerRows(side, books), {}
-    for i, r in ipairs((Filter(all))) do
+    local found, filter = Filter(all)
+    for i, r in ipairs(found) do
       if i > MOST_ROWS then break end
       items[i] = { row = r, link = ns.RowLink(r), icon = r.paid and COIN or nil, name = r.name, qty = r.qty }
     end
     local empty = #all > 0 and "Nothing here." or side == "guild" and "Nothing yet." or "No auctions of your own yet."
-    local width, height = list.Show(items, empty, opened)
+    local width, height = list.Show(items, empty, opened, filter)
     return width, height + TOP
   end
 end
@@ -1897,6 +1972,12 @@ local function BuildDataPage(page)
   forget:SetPoint("TOPLEFT", 8, y)
   y = y - 40
   local data, status = Line("body", ""), Line("body", "", 30)
+  local get = Button(page, "", 200, function()
+    ns.GetNewData()
+    Refresh()
+  end)
+  get:SetPoint("LEFT", data, "RIGHT", 12, 0)
+  Hint(get, "Blizzard's auction data", "Loads the newest copy. Opening the auction house usually does too.")
   Line("body", "Setup: get a free key, enter it above, quit the game, then run the setup.", 22)
   local how = "Ctrl+C, then Win+R and paste.\nGame installed somewhere else? Change the first part."
   local b = Copy("Copy key website", 130, "https://develop.battle.net/access/clients",
@@ -1919,6 +2000,7 @@ local function BuildDataPage(page)
     ShowType((select(2, ns.HouseName(ns.HouseNumber("faction")))))
     local t, last = ns.MarketTime(), SweatyGuildAccountantFeedStatus
     data:SetText(t and ("Listings as of %s."):format(Since(t)) or "No auction data yet.")
+    Look.Fit(get, ns.CanLoadData() and "Get new auction data" or "Reload for auction data")
     status:SetText(last and ("Helper, %s: %s"):format(Since(last.t), last.text) or "The helper hasn't run yet.")
   end
   return Refresh
@@ -2144,8 +2226,8 @@ ns.On("ADDON_LOADED", function(name)
       choices:Add(0, "No limit")
       return choices:GetData()
     end, "Per item. The percentage never takes off more than this.")
-  Check("BAIT", "Ignore bait prices", "Skips a few units listed cheap to trick you.", defaults.ignoreBait,
-    function() return saved.ignoreBait end, function(on) saved.ignoreBait = on end)
+  Check("BAIT", "Ignore bait prices", "Skips a few units listed cheap to trick you, and huge markups on vendor goods.",
+    defaults.ignoreBait, function() return saved.ignoreBait end, function(on) saved.ignoreBait = on end)
   for _, limit in ipairs(ns.LIMITS) do
     local id = limit.id
     Slider(id:upper(), limit.label, limit.shownAs, limit.about, limit.low, limit.high, defaults.limits[id],
@@ -2221,7 +2303,6 @@ function ns.OpenSettings()
   Settings.OpenToCategory(category:GetID())
 end
 
-local dataButton
 tinsert(UISpecialFrames, "SweatyGuildAccountantFrame") -- escape closes it
 
 -- keep the top left corner where it is, whatever size it gets
@@ -2276,9 +2357,6 @@ local function Create()
   line:SetPoint("BOTTOMRIGHT", -SIDE, BELOW)
   Tip(Look.Cog(window, ns.OpenSettings), function() GameTooltip:AddLine("Settings") end)
   Look.Switch(window, function(daylight) ns.UseDaylight(daylight) end)
-  dataButton = Button(window, "", 200, function() ns.GetNewData() end)
-  dataButton:SetPoint("TOPRIGHT", -SIDE, -32)
-  Hint(dataButton, "Blizzard's auction data", "Loads the newest copy. Sell always checks the live price too.")
   window:Hide()
 end
 
@@ -2288,10 +2366,6 @@ function ns.Refresh(opened)
     tab.frame:SetShown(id == current)
     Look.Pick(tab.button, id == current)
   end
-  local t = ns.MarketTime()
-  dataButton:SetShown(ns.HasHelper())
-  Look.Fit(dataButton, (ns.CanLoadData() and "Get new auction data" or "Reload for auction data")
-    .. (t and (" (%s)"):format(Since(t)) or ""))
   if current ~= "bank" and current ~= "sort" then ShowBankTabs({}) end
   local width, height = tabs[current].refresh(opened)
   Fit(width, height, opened)

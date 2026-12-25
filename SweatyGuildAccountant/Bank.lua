@@ -279,6 +279,10 @@ end
 
 local PATIENCE = 3 -- seconds the bags and the bank may be out of step
 local oneSided = {} -- [key] = since when only one side has changed
+local closedAt = 0
+
+-- the last thing you took can reach your bags just after the bank closed
+local function Watching() return ready and (isOpen or GetTime() - closedAt < PATIENCE) end
 
 -- units of an item went from the bank to your bags. supplies = how many of those are from a protected tab or a
 -- reserved square: not for sale
@@ -293,38 +297,47 @@ local function TookOut(link, qty, supplies)
   ns.LogWithdrawal(link, supplies, true)
 end
 
-local function PutBack(key, qty)
-  local n = ns.ReturnToBank(key, qty)
+-- some to sell and some not? then what you took last goes back first. supplies = how many went in a protected tab or a
+-- reserved square: those are the ones that weren't for sale
+local function PutBack(key, qty, supplies)
+  local notForSale = supplies > 0 and supplies or ns.LastOut(key) == "Withdrawn" and qty or 0
+  local left = qty - ns.ClearWithdrawal(key, notForSale, true)
+  local n = ns.ReturnToBank(key, left)
   if n > 0 then ns.Print("%d put back in the guild bank.", n) end
-  ns.ClearWithdrawal(key, qty - n, true)
+  left = left - n
+  left = left - ns.ClearWithdrawal(key, left, true)
+  ns.PutBackUntracked(key, left)
 end
 
--- an item that left one side and arrived on the other was moved by you, so it goes in the books. returns how many went
--- to your bags, less than 0 if they went back. supplies = how many the protected tabs and reserved squares lost
+-- an item that left one side and arrived on the other was moved by you, so it goes in the books. supplies = how many
+-- the protected tabs and reserved squares lost. returns how many went to your bags, and how many of those were
+-- supplies. less than 0 if they went back
 local function BookMove(key, link, dBag, dBank, supplies)
   local n
   if dBag > 0 and expect[key] then
     n = math.min(dBag, expect[key])
     expect[key] = expect[key] > n and expect[key] - n or nil
     ns.AddLot(link, n)
-    return n
+    return n, 0
   elseif dBag > 0 and dBank < 0 then
     n = math.min(dBag, -dBank)
-    TookOut(link, n, math.min(n, math.max(0, supplies)))
-    return n
+    supplies = math.min(n, math.max(0, supplies))
+    TookOut(link, n, supplies)
+    return n, supplies
   elseif dBag < 0 and dBank > 0 then
     n = math.min(-dBag, dBank)
-    PutBack(key, n)
-    return -n
+    supplies = math.min(n, math.max(0, -supplies))
+    PutBack(key, n, supplies)
+    return -n, -supplies
   end
-  return 0
+  return 0, 0
 end
 
 -- compare bags and bank with the last known state. if only one side changed for a few seconds, it wasn't you moving
 -- something (another member, food you ate): accept it
 local function Settle(closing)
   -- a stack on its way to another slot isn't a withdrawal. sorting asks for this when it's done
-  if not isOpen or not ready or ns.Sorting() then return end
+  if not Watching() or ns.Sorting() then return end
   local bags, links = ns.BagCounts()
   local bank, protected = BankCounts()
   local keys = {}
@@ -334,9 +347,10 @@ local function Settle(closing)
     local bagBefore, bankBefore = bagBase[key] or 0, bankBase[key] or 0
     local dBag, dBank = (bags[key] or 0) - bagBefore, (bank[key] or 0) - bankBefore
     local supplies = (protectedBase[key] or 0) - (protected[key] or 0)
-    local moved = BookMove(key, links[key], dBag, dBank, supplies)
+    local moved, kept = BookMove(key, links[key], dBag, dBank, supplies)
     if moved ~= 0 then
-      bagBase[key], bankBase[key], protectedBase[key] = bagBefore + moved, bankBefore - moved, protected[key]
+      bagBase[key], bankBase[key] = bagBefore + moved, bankBefore - moved
+      protectedBase[key] = (protectedBase[key] or 0) - kept -- the rest of them can still be on the way
       dBag, dBank = dBag - moved, dBank + moved
     end
     if dBag == 0 and dBank == 0 then
@@ -357,7 +371,7 @@ end
 
 local checking = false
 function ns.CheckBank()
-  if checking or not isOpen then return end
+  if checking or not Watching() then return end
   checking = true
   C_Timer.After(0.3, function()
     checking = false
@@ -962,20 +976,45 @@ end
 local poppedUp = false -- in this visit
 local function PopUp() poppedUp = poppedUp or ns.AutoOpen("guildBank") end
 
+-- you can click faster than the tabs load
+local early = false
+local function Clicked() early = early or isOpen and not ready end
+hooksecurefunc("AutoStoreGuildBankItem", Clicked)
+hooksecurefunc("PickupGuildBankItem", Clicked)
+hooksecurefunc(C_Container, "UseContainerItem", Clicked)
+
+-- what's there now is where we count from. did you already move something? then the bank had that many more or less
+-- until now, and the last look says if that was in a protected tab
+local function CountFromHere()
+  local _, was = BankCounts()
+  ready = true
+  bankBase, protectedBase = BankCounts()
+  local bags, moved = ns.BagCounts(), {}
+  for _, counts in ipairs({ bags, bagBase }) do
+    for key in pairs(counts) do moved[key] = early and (bags[key] or 0) - (bagBase[key] or 0) or nil end
+  end
+  if not early then bagBase = bags end
+  for key, n in pairs(moved) do
+    local supplies = (was[key] or 0) - (protectedBase[key] or 0)
+    supplies = n > 0 and math.min(n, math.max(0, supplies)) or math.max(n, math.min(0, supplies))
+    bankBase[key], protectedBase[key] = (bankBase[key] or 0) + n, (protectedBase[key] or 0) + supplies
+  end
+end
+
 local function SetBaseline()
   if not isOpen then return end
-  ready = true
+  CountFromHere()
   PopUp() -- on your first visit the game may not have known the tabs right away
-  bagBase = ns.BagCounts()
-  bankBase, protectedBase = BankCounts()
   Remember()
+  if early then ns.CheckBank() end
   C_Timer.After(SURE, ns.CheckBank) -- for the tabs that really are empty
   ns.Changed()
 end
 
 ns.On("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", function(kind)
   if kind ~= BANKER or not ns.Guild() then return end
-  isOpen, ready, openedAt = true, false, GetTime()
+  isOpen, ready, early, openedAt = true, false, false, GetTime()
+  bagBase = ns.BagCounts()
   wipe(expect)
   wipe(oneSided)
   local current = GetCurrentGuildBankTab()
@@ -993,8 +1032,10 @@ end)
 ns.On("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", function(kind)
   if kind ~= BANKER then return end
   ns.StopSort("The bank closed, so sorting stopped.")
+  if early and not ready then CountFromHere() end
   Settle(true)
-  isOpen, ready = false, false
+  isOpen, closedAt = false, GetTime()
+  ns.CheckBank()
   ns.Changed()
 end)
 

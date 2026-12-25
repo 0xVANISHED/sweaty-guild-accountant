@@ -24,7 +24,7 @@ local NOTHING = {}
 for name in ([[AddDoubleLine AddLine ClearAllPoints ClearFocus EnableMouse GetTextColor HighlightText IsMouseOver
   RegisterForClicks RegisterForDrag SetAllPoints SetAutoFocus SetBackdrop SetClampRectInsets SetClampedToScreen
   SetDesaturated SetFocus SetFont SetFontObject SetFrameLevel SetFrameStrata SetHighlightTexture SetHitRectInsets
-  SetHyperlink SetJustifyH SetMaxLetters SetMotionScriptsWhileDisabled SetMovable SetMultiLine SetNormalTexture
+  SetHyperlink SetMaxLetters SetMotionScriptsWhileDisabled SetMovable SetMultiLine SetNormalTexture
   SetNumeric SetOwner SetScrollChild SetTextColor SetToplevel SetVertexColor SetWordWrap]]):gmatch("%a+") do
   NOTHING[name] = function() end
 end
@@ -59,6 +59,7 @@ local function Widget(kind)
   function m:GetTop() return 0 end
   function m:SetText(t) self.text = t end
   function m:SetPoint(...) self.point = { ... } end
+  function m:SetJustifyH(side) self.justify = side end
   function m:SetSize(w, h) self.w, self.h = w, h end
   function m:SetWidth(w) self.w = w end
   function m:SetHeight(h) self.h = h end
@@ -75,7 +76,7 @@ local function Widget(kind)
     for i = 1, 4 do local c = select(i, ...) assert(type(c) == "number" or i == 4 and c == nil, "not a color") end
     self.color = { ... }
   end
-  function m:GetText() return self.text end
+  function m:GetText() return self.text and tostring(self.text) end
   function m:Show() self.shown = true end
   function m:Hide() self.shown = false end
   function m:SetShown(v) self.shown = v and true or false end

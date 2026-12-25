@@ -113,7 +113,7 @@ Undercut auctions say by how much, in color:
 
 Got something of your own to sell? **Selling > My stuff** works just like **To sell**: same columns, tick box and buttons. It says **Mine**, and the guild's ledger, report and leaderboard leave it out. Tick it and it's on **To sell** too, for **Sell all queued**. If you took it out of the guild bank, it asks first. **Donate** gives it to the guild instead: it goes in the guild's ledger and on **To sell**, with you as the donor.
 
-Bait (a few units listed cheap, so you match them) is skipped when pricing. Turn that off in the settings. All these limits are there too.
+Bait (a few units listed cheap, so you match them) is skipped when pricing. So is a huge markup on something vendors always have: it says **Bait AH Pricing** instead of a price. Turn that off in the settings. All these limits are there too.
 
 Protected bank tabs are never touched. Pick them in the settings, under **Data**. A tab named `reserve` is protected from the start.
 
@@ -184,6 +184,8 @@ Prices, bait and undercuts:
 - 30% (s) below the normal price, up to 5 (s) can be bait, but never more than a third of what's up
 - nothing else up to compare with, or a price from an addon or Blizzard that doesn't say how many? then only below half the normal price
 - a big gap, fewer than 10 up and no history: we can't tell, so you get a warning
+- vendors always have it? more than 3 times (s) what they ask is bait too, however many are up. it doesn't count as a price anywhere. up to that it does, people pay a bit extra to skip the trip. takes Auctionator, limited stock doesn't count
+- no vendor buys it back, like arrows? then it says **No price**. post it anyway and it goes for the usual price, or for what a vendor asks
 - an undercut of up to 5% (s) is fine if yours still sells 7 times out of 10 (s). more than 25% (s) is a lot
 - undercut? wait if it still sells 3 times out of 10 (s) or has under 2 hours left. relist if not, unless that likely won't bring more than a vendor: then cancel and vendor it
 - matched? no alarm. relist only if yours likely won't sell, and going first again is worth more than the deposit

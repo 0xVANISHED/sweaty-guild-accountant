@@ -266,9 +266,20 @@ local function Listed(key, neutral)
   return market and market.listed or not neutral and TSM("DBNumAuctions", key) or 0
 end
 
--- the best price we have without asking the auction house: the newest one, unless you want an addon to go first.
--- returns the price, how many days old it is (nil if we can't know) and where it's from
-function ns.PriceNow(link, neutral)
+-- what a vendor asks for one, if vendors never run out of it. Auctionator remembers that from the ones you've been to
+function ns.VendorAsks(key)
+  local Asks = key and ns.HasAuctionator() and Auctionator.API.v1.GetVendorPriceByItemID
+  local price = Asks and Asks(CALLER, tonumber(key:match("^%d+")))
+  return price and math.ceil(price) -- arrows are less than a copper
+end
+
+-- nobody has to pay a huge markup on what vendors always have, so that's bait too. returns the price if it is
+function ns.VendorBait(key, price)
+  local asks = price and ns.db.settings.ignoreBait and ns.VendorAsks(key)
+  return asks and price > asks * ns.db.settings.limits.high and price or nil
+end
+
+local function NewestLook(link, neutral)
   local key, first = ns.ItemKey(link), ns.db.settings.prices
   local seen, market = LastSeen(key, neutral), ns.Market(key, neutral or false)
   if seen and not seen.price then seen = nil end
@@ -285,6 +296,14 @@ function ns.PriceNow(link, neutral)
   local days = seen and Today() - math.floor(seen.t / DAY)
   if days and days < (scan and (age or MAX_DAYS) or MAX_DAYS) then return seen.price, days, "your last search" end
   return scan, age, scan and "Auctionator"
+end
+
+-- the best price we have without asking the auction house: the newest one, unless you want an addon to go first.
+-- returns the price, how many days old it is (nil if we can't know), where it's from, and the bait if it was that
+function ns.PriceNow(link, neutral)
+  local price, age, from = NewestLook(link, neutral)
+  local bait = ns.VendorBait(ns.ItemKey(link), price)
+  return not bait and price or nil, age, from, bait
 end
 
 -- "Auctionator, yesterday"
@@ -316,13 +335,14 @@ end
 -- returns the price and how many days it's based on. until we have enough days it's TSM's, the third result says so
 function ns.PriceUsual(link)
   Record(link)
-  local entry = ns.MyMarket().prices[ns.ItemKey(link)]
+  local key = ns.ItemKey(link)
+  local entry = ns.MyMarket().prices[key]
   local prices, today = {}, Today()
   for day, price in pairs(entry and entry.days or {}) do
-    if day > today - MAX_DAYS then prices[#prices + 1] = price end
+    if day > today - MAX_DAYS and not ns.VendorBait(key, price) then prices[#prices + 1] = price end
   end
-  local tsm = (#prices < MIN_DAYS or ns.db.settings.prices == "tsm") and UsualTSM(ns.ItemKey(link))
-  if tsm then return tsm, MAX_DAYS, "TSM" end
+  local tsm = (#prices < MIN_DAYS or ns.db.settings.prices == "tsm") and UsualTSM(key)
+  if tsm and not ns.VendorBait(key, tsm) then return tsm, MAX_DAYS, "TSM" end
   if #prices == 0 then return nil, 0 end
   table.sort(prices)
   local mid = math.floor((#prices + 1) / 2)
@@ -333,18 +353,23 @@ end
 function ns.NormalPrice(link)
   local normal, days = ns.PriceUsual(link)
   if days >= MIN_DAYS then return normal end
-  local market = ns.Market(ns.ItemKey(link), false)
-  return normal and market and market.price and math.min(normal, market.price) or nil
+  local key = ns.ItemKey(link)
+  local market = ns.Market(key, false)
+  return normal and market and market.price and math.min(normal, market.price) or ns.VendorAsks(key)
 end
 
--- all of it per unit. usual needs a few days of history, normal is only good for a warning
+-- all of it per unit. usual needs a few days of history, normal is only good for a warning. bait = see ns.VendorBait
 function ns.Worth(link)
-  if ns.VendorOnly(link) then return { vendorOnly = true, days = 0, vendor = ns.VendorPrice(link) } end
-  local now, age, from = ns.PriceNow(link)
+  local now, age, from, bait = ns.PriceNow(link)
+  local asks = ns.VendorAsks(ns.ItemKey(link))
+  from = from and ns.PriceFrom(from, age)
+  if ns.VendorOnly(link) then
+    return { vendorOnly = true, bait = bait, from = from, normal = asks, days = 0, vendor = ns.VendorPrice(link) }
+  end
   local normal, days, usualFrom = ns.PriceUsual(link)
   return {
-    now = now, from = now and ns.PriceFrom(from, age), afterCut = now and math.floor(now * (1 - ns.Cut())),
-    usual = days >= MIN_DAYS and normal or nil, usualFrom = usualFrom, normal = normal, days = days,
+    now = now, bait = bait, from = from, afterCut = now and math.floor(now * (1 - ns.Cut())),
+    usual = days >= MIN_DAYS and normal or nil, usualFrom = usualFrom, normal = normal or asks, days = days,
     vendor = ns.VendorPrice(link),
   }
 end
@@ -614,9 +639,7 @@ function ns.VendorOnly(link)
   local junk = class == C.Miscellaneous and sub == 0 and quality < 3 and not name:find("ockbox")
   if junk or quality == 0 then return "Junk, for a vendor" end
   if (vendor or 0) == 0 or quality > 2 or IsRaidRecipe(quality, level, class, sub) then return nil end
-  -- Auctionator remembers what the vendors you've been to sell for gold and never run out of
-  local Sells = ns.HasAuctionator() and Auctionator.API.v1.GetVendorPriceByItemID
-  if Sells and Sells(CALLER, ns.ItemID(link)) then return "Vendors sell it too" end
+  if ns.VendorAsks(ns.ItemKey(link)) then return "Vendors sell it too" end
   if class == C.Consumable and COMMON[name:match("^Scroll of (%a+)")] then return "Common, for a vendor" end
 end
 
@@ -725,8 +748,14 @@ function ns.RealPrice(link, rows)
   table.sort(rows, function(a, b) return a.unit < b.unit end)
   local cheapest, limits = rows[1], ns.db.settings.limits
   if not ns.db.settings.ignoreBait or not cheapest or cheapest.mine then return cheapest end
-  local normal, others = ns.NormalPrice(link), 0
-  for _, r in ipairs(rows) do others = others + r.qty - (r.own or r.mine and r.qty or 0) end
+  local key, normal, fair, others, markups = ns.ItemKey(link), ns.NormalPrice(link), {}, 0, 0
+  for _, r in ipairs(rows) do
+    local theirs = r.qty - (r.own or r.mine and r.qty or 0)
+    if ns.VendorBait(key, r.unit) then markups = markups + theirs
+    else fair[#fair + 1], others = r, others + theirs end
+  end
+  if #fair == 0 then return nil, { unit = cheapest.unit, qty = markups } end
+  rows = fair
 
   -- go up until there are more units than bait would have
   local far = normal and FarBelow(normal)
@@ -762,6 +791,7 @@ local function NewestPrice(auction, neutral, mine)
   local newest
   local function Saw(from, price, t, bait)
     if price and price > 0 and t and t > (newest and newest.t or auction.t) then
+      bait = bait or ns.VendorBait(auction.key, price) and true
       newest = { price = price, from = from, t = t, bait = bait }
     end
   end
@@ -875,6 +905,7 @@ local MIN_SOLD = 3 -- of your own, when there's no sales data
 -- little to tell, or { chance (that all of it sells), some (that at least one does), ahead, perDay, from }
 function ns.SellChance(a, ahead)
   local neutral, qty = a.neutral or false, ns.Remaining(a)
+  if ns.VendorBait(a.key, a.unit) then return nil end -- the ones that sell are cheaper
   local left = math.max(0, a.ends - time()) / HOUR
   local speed = Speed(a.key, neutral)
   local odds = { ahead = ahead }
@@ -1021,7 +1052,7 @@ end
 -- what qty of it should bring at one kind of house by Blizzard's data, minus the likely lost deposits
 local function Expected(key, neutral, qty, vendor)
   local market = ns.Market(key, neutral)
-  if not market or not market.price then return nil end
+  if not market or not market.price or ns.VendorBait(key, market.price) then return nil end
   local net, _, odds = Listing(key, false, neutral, market.price, qty, vendor)
   return net - odds.lost, market
 end
@@ -1088,7 +1119,7 @@ function ns.OtherHouse(key, qty, neutral, here, lost, vendor)
   local proven = there and SellsDaily(market)
   if not there then
     local seen = LastSeen(key, not neutral)
-    if not seen or seen.t < time() - 3 * DAY then return nil end
+    if not seen or seen.t < time() - 3 * DAY or ns.VendorBait(key, seen.price) then return nil end
     there = seen.price * qty * (1 - ns.Cut(not neutral)) - (neutral and lost / 5 or lost * 5)
     proven = HoursToSell(key, true)
   end

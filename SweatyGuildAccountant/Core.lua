@@ -64,7 +64,7 @@ ns.LIMITS = {
   { id = "baitShare", low = 1, high = 50, label = "Bait share", shownAs = "%d%%",
     about = "Otherwise, bait is up to this share of what's listed." },
   { id = "high", low = 2, high = 100, label = "High price", shownAs = "%dx",
-    about = "Warns when you post at more than this many times the normal price." },
+    about = "Warns when you post at more than this many times the normal price. On vendor goods it's bait." },
   { id = "vendor", low = 0, high = 90, label = "Vendor...? up to", shownAs = "%d%%",
     about = "Says Vendor...? when a vendor pays at most this much less than the auction house, after the cut." },
   { id = "green", low = 0, high = 90, label = "Undercut green up to", shownAs = "%d%%",
@@ -307,19 +307,25 @@ local PLAIN = { "%dg", "%ds", "%dc" }
 local COINS = {
   "|cffffd100%d|r|A:coin-gold:12:12|a", "|cffc7c7cf%d|r|A:coin-silver:12:12|a", "|cffeda55f%d|r|A:coin-copper:12:12|a",
 }
-local function Format(copper, coins)
+local function Split(copper, coins) -- gold, silver, copper. "" for one it doesn't have
   copper = math.floor((copper or 0) + 0.5)
   local sign = copper < 0 and "-" or ""
   copper = math.abs(copper)
   local g, s, c = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
+  local parts = { "", "", "" }
+  if g > 0 then parts[1], sign = sign .. coins[1]:format(g), "" end
+  if s > 0 then parts[2], sign = sign .. coins[2]:format(s), "" end
+  if c > 0 and g < 100 or g + s == 0 then parts[3] = sign .. coins[3]:format(c) end
+  return unpack(parts)
+end
+local function Format(copper, coins)
   local parts = {}
-  if g > 0 then parts[#parts + 1] = coins[1]:format(g) end
-  if s > 0 then parts[#parts + 1] = coins[2]:format(s) end
-  if (c > 0 and g < 100) or #parts == 0 then parts[#parts + 1] = coins[3]:format(c) end
-  return sign .. table.concat(parts, " ")
+  for _, part in ipairs({ Split(copper, coins) }) do if part ~= "" then parts[#parts + 1] = part end end
+  return table.concat(parts, " ")
 end
 function ns.Money(copper) return Format(copper, PLAIN) end -- for reports, those get pasted elsewhere
 function ns.Coins(copper) return Format(copper, COINS) end -- for everything in the game
+function ns.SplitCoins(copper) return Split(copper, COINS) end
 
 -- "Hrothgar-RPPvP" -> "Hrothgar"
 function ns.ShortName(name) return name and (name:match("^[^%-]+")) or nil end
