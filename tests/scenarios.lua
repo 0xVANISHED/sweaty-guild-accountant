@@ -46,7 +46,7 @@ end
 local function Reset()
   W.bags, W.bank, W.inbox, W.prints, W.log, W.roster, W.money = {}, {}, {}, {}, {}, {}, 1000000
   W.moneyLog, W.bankGold, W.goldLimit = {}, nil, nil
-  SweatyGuildAccountantFeed, SweatyGuildAccountantKeys = nil, nil
+  SweatyGuildAccountantFeed, SweatyGuildAccountantKeys, TSM_API = nil, nil, nil
   W.me, W.surname, W.guild, W.rules, W.faction, W.ownBank = nil, nil, nil, nil, nil, nil
   W.bankRefuses, W.shift, W.reserve = false, false, nil
   W.market, W.owned, W.posts, W.buyback, W.popup = {}, {}, {}, {}, nil
@@ -65,6 +65,17 @@ local function Feed(faction, neutral, t)
   faction, neutral = faction or {}, neutral or {}
   faction.t, neutral.t = t or W.now - 1800, t or W.now - 1800
   SweatyGuildAccountantFeed = { version = 2, houses = { [124] = faction, [125] = neutral } }
+end
+
+-- TSM with these numbers: { [item ID] = { DBMinBuyout = 100 } }. as picky as the real one
+local function GiveTSM(numbers)
+  TSM_API = { GetCustomPriceValue = function(source, item)
+    local id = type(item) == "string" and item:match("^i:(%d+)$")
+    assert(id and tostring(source):find("^DB%a+$"), "TSM would call this an error")
+    local value = (numbers[tonumber(id)] or {})[source]
+    if value then return value end
+    return nil, "No value was returned by the custom price for the specified item."
+  end }
 end
 
 local ORE, SWORD, FLASK, JUNK = 10, 20, 30, 40
@@ -178,7 +189,7 @@ Test("columns are as wide as what's in them", function()
       if i > 1 then assert(cell.w >= math.min(cell:GetUnboundedStringWidth(), 184), i .. " is cut off") end
     end
   end
-  assert(row.cells[8].w < 200, row.cells[8].w) assert(used + 35 + 20 <= row.w, used)
+  assert(row.cells[9].w < 200, row.cells[9].w) assert(used + 35 + 20 <= row.w, used)
   Eq(row.cells[1].w, 26, "room for the tick box")
 end)
 
@@ -589,9 +600,24 @@ Test("undercut: a percentage, but never more than the most you set", function()
   ns.db.settings.undercutMost = 5000 Eq(ns.Beat(1000000), 995000)
   ns.db.settings.undercutMost = 0 Eq(ns.Beat(1000000), 950000, "no limit")
   ns.db.settings.undercut, ns.db.settings.undercutMost = 0, 10000 Eq(ns.Beat(1000000), 1000000, "matches")
+  -- 1%: cheap things still go a copper below
+  ns.db.settings.undercut = 1
+  for price, ours in pairs({ [1] = 1, [2] = 1, [10] = 9, [99] = 98, [100] = 99, [101] = 99, [4749] = 4701,
+    [1000000] = 990000, [1000100] = 990100 }) do Eq(ns.Beat(price), ours, price) end
   -- a save from before this keeps its percentage
   ns.db.settings.undercut, ns.db.settings.undercutMost = 5, nil ns = Load(ns.db)
   Eq(ns.db.settings.undercut, 5) Eq(ns.db.settings.undercutMost, 10000)
+end)
+
+Test("matches the lowest price, unless you want to go below", function()
+  local ns = Tagged({ ORE, 20 }) ns.ResetSelling() Eq(ns.db.settings.undercut, 0)
+  for _, price in ipairs({ 1, 99, 4749, 1000000 }) do Eq(ns.Beat(price), price) end
+  W.market[ORE] = { { 101, qty = 40 }, { 110 } } Deposits(1) OpenAH() ns.StartSale("10") W.Advance(1)
+  Eq(ns.sale.unit, 101) ns.PostSale() W.Advance(1) Eq(W.posts[1].unit, 101)
+  SlashCmdList.SWEATYGUILDACCOUNTANT("undercut 1") Eq(ns.Beat(101), 99)
+  assert(Plain(W.prints[#W.prints]):find("Undercut: 1%, at most 1g.", 1, true), W.prints[#W.prints])
+  SlashCmdList.SWEATYGUILDACCOUNTANT("undercut 0") Eq(ns.Beat(101), 101)
+  assert(W.prints[#W.prints]:find("matches the lowest price"), W.prints[#W.prints])
 end)
 
 Test("matches your own auction, and edits stick", function()
@@ -689,8 +715,11 @@ Test("a stored price shows at once, and a late answer can't slip under a click",
   -- your own price stays. so does one that needs a second click
   ns.StartSale("20") ns.EditSale("unit", 9000) W.Advance(2) Eq(ns.sale.unit, 9000) Eq(ns.sale.lowest, 8000)
   ns.CancelSale()
-  W.warn = true ns.StartSale("20") ns.PostSale() Eq(ns.sale.state, "confirm") W.Advance(2)
-  Eq(ns.sale.unit, 9500) ns.PostSale() W.Advance(1) Eq(W.posts[1].unit, 9500)
+  -- what you saw in the last hour beats the scan
+  W.warn, W.market[SWORD] = true, { { 7000 } } ns.StartSale("20") Eq(ns.sale.unit, 7600)
+  assert(Line():find("your last search", 1, true), Line()) ns.PostSale() Eq(ns.sale.state, "confirm") W.Advance(2)
+  Eq(ns.sale.unit, 7600) ns.PostSale() W.Advance(1) Eq(W.posts[1].unit, 7600)
+  Eq(ns.PriceNow(W.Link(SWORD)), 7000) W.Advance(3600) Eq(ns.PriceNow(W.Link(SWORD)), 10000)
   -- an old scan loses to Blizzard's newer data, and Post waits while the game is busy
   ns = Tagged({ SWORD, 1 }) age = 5 OpenAH()
   Feed({ ["20"] = "6000,3,1,600" }, {}, W.now - 1800)
@@ -1116,7 +1145,7 @@ Test("neutral house: own cut, own history, compared with the faction price", fun
   Deposits(5) ns.StartSale("20") W.Advance(1)
   Eq(ns.sale.neutral, true) Eq(ns.SaleSummary().total, 80750)
   assert(ns.SaleSummary().warning:find("at your faction's auction house"))
-  W.market[SWORD] = { { 300000 } } ns.StartSale("20") W.Advance(1) Eq(ns.SaleSummary().warning, nil)
+  W.market[SWORD] = { { 300000 } } ns.StartSale("20") W.Advance(2) Eq(ns.SaleSummary().warning, nil)
   ns.PostSale() W.Advance(1) Eq(ns.db.auctions[1].neutral, true)
   Past(ns, "20", "Sold", 24, 20, 1, true) Eq(ns.SoldWithin("20", 24), 0)
   Deposits(1) W.bags[1] = { id = SWORD, qty = 1 } ns.TagFromBags(W.Link(SWORD))
@@ -1471,6 +1500,14 @@ Test("bait: the edges", function()
   Check("more than 5 percent", { { unit = 70, qty = 3 }, { unit = 100, qty = 40 } }, 70, nil)
   Check("cheap, but what it normally goes for", { { unit = 85, qty = 1 }, { unit = 300, qty = 40 } }, 85, nil)
   Check("only one, a bit low", { { unit = 60, qty = 1 } }, 60, nil)
+  Check("only one, far too low", { { unit = 49, qty = 1 } }, nil, 1)
+  Check("three in a small market", { { unit = 65, qty = 3 }, { unit = 100, qty = 20 } }, 100, 3)
+  Check("five in a small market", { { unit = 60, qty = 5 }, { unit = 100, qty = 20 } }, 100, 5)
+  Check("six is a real one", { { unit = 60, qty = 6 }, { unit = 100, qty = 20 } }, 60, nil)
+  Check("five, but not that cheap", { { unit = 75, qty = 5 }, { unit = 100, qty = 20 } }, 75, nil)
+  Check("the price is sliding", { { unit = 62, qty = 3 }, { unit = 65, qty = 4 }, { unit = 100, qty = 40 } }, 62, nil)
+  Check("others next to yours count too", { { unit = 60, qty = 4 }, { unit = 100, qty = 12, mine = true, own = 2 } },
+    100, 4)
   Check("just under half", { { unit = 49, qty = 1 }, { unit = 110, qty = 40 } }, 110, 1)
   Check("several baits", { { unit = 5, qty = 1 }, { unit = 8, qty = 3 }, { unit = 100, qty = 40 } }, 100, 4)
   Check("a third of what's listed", { { unit = 5, qty = 4 }, { unit = 100, qty = 8 } }, 100, 4)
@@ -1581,19 +1618,19 @@ Test("undercut: a pile at 10s is real, not bait, and says so in red", function()
   assert(Under("Undercut 1")) assert(not Under("Undercut 0"))
   assert(Hover():find("Red: 32 cheaper. Lowest is 10s each. Yours likely won't sell at 47s 49c.", 1, true), Hover())
   assert(Hover():find("17 listed at=10s", 1, true), Hover())
-  assert(row.cells[8].text:find("^|cffff4040") and not row.cells[8].text:find("cffc7c7cf"), "all red")
+  assert(row.cells[9].text:find("^|cffff4040") and not row.cells[9].text:find("cffc7c7cf"), "all red")
   -- one at 10s is probably bait: yellow
   W.market[ORE] = { { 1000, qty = 1 }, { 4749, true, qty = 17 }, { 5000, qty = 40 } }
   CloseAH() W.Advance(60) OpenAH() W.Advance(5) Pick("Listed")
   Eq(Plain(ns.SellList()[1].text), "Bait? by 37s 49c (1 cheaper)") Eq(ns.SellList()[1].advice, "Wait")
-  assert(RowFrame().cells[8].text:find("^|cffffe066"), "yellow")
+  assert(RowFrame().cells[9].text:find("^|cffffe066"), "yellow")
   assert(Hover():find("Yellow: 1 cheaper. Lowest is 10s each. Could be bait"), Hover())
   -- a few copper is a normal market: quiet, as long as it should sell
   W.market[ORE] = { { 4740, qty = 10 }, { 4749, true, qty = 17 }, { 5000, qty = 40 } }
   CloseAH() W.Advance(60) OpenAH() W.Advance(5) Pick("Listed")
   Eq(ns.SellList()[1].cheaper.level, "small") Eq(Plain(ns.SellList()[1].text), "Undercut by 9c (10 cheaper)")
   Eq(ns.SellList()[1].advice, "Wait")
-  assert(RowFrame().cells[8].text:find("^|cff66ff66"))
+  assert(RowFrame().cells[9].text:find("^|cff66ff66"))
   assert(Hover():find("Green: 10 cheaper. Lowest is 47s 40c each. Only a little below yours."), Hover())
   Feed({ ["10"] = "4740,67,500,1440" }, {}, W.now - 3600)
   ns.Refresh()
@@ -1603,13 +1640,82 @@ Test("undercut: a pile at 10s is real, not bait, and says so in red", function()
   SweatyGuildAccountantFeed = nil
   W.market[ORE] = { { 4200, qty = 10 }, { 4749, true, qty = 17 }, { 5000, qty = 40 } }
   CloseAH() W.Advance(60) OpenAH() W.Advance(5) Pick("Listed") Eq(ns.SellList()[1].cheaper.level, "real")
-  assert(RowFrame().cells[8].text:find("^|cffff9933"), "orange")
+  assert(RowFrame().cells[9].text:find("^|cffff9933"), "orange")
   -- chat says it once, and only for a real one
   local n = 0 for _, p in ipairs(W.prints) do if p:find("Undercut on 1 item") then n = n + 1 end end
   Eq(n, 2, "once, and again after it was fine")
   W.market[ORE] = { { 4749, true, qty = 17 }, { 5000, qty = 40 } }
   CloseAH() W.Advance(60) OpenAH() W.Advance(5) Pick("Listed") Eq(ns.SellList()[1].cheaper, nil)
-  Eq(ns.SellList()[1].text, "Listed (cheapest)") Eq(RowFrame().cells[8].text, "|cff33ccffListed (cheapest)|r")
+  Eq(ns.SellList()[1].text, "Listed (cheapest)") Eq(RowFrame().cells[9].text, "|cff33ccffListed (cheapest)|r")
+end)
+
+Test("matched: whoever lists at your price after you sells first", function()
+  local ns = Tagged({ ORE, 20 }) ns.db.settings.undercut = 0 Deposits(1) W.frames = {} ns.RedrawWindow()
+  W.market[ORE] = { { 4749, qty = 40 }, { 5000, qty = 40 } }
+  OpenAH() ns.StartSale("10") W.Advance(2) ns.PostSale() W.Advance(3) local a = ns.db.auctions[1]
+  Eq(a.unit, 4749) Eq(a.older, 40, "all there before you")
+  -- the game puts all of them in one row
+  local function Look(others, cheaper)
+    W.market[ORE] = { { 4749, true, qty = 20 + others, own = 20 }, { 5000, qty = 40 } }
+    if cheaper then table.insert(W.market[ORE], 1, { 4700, qty = cheaper }) end
+    CloseAH() W.Advance(60) OpenAH() W.Advance(5) ns.ShowTab("sell") Pick("Listed")
+    return ns.SellList()[1]
+  end
+  local function Text() return Plain(ns.SellList()[1].text) end
+  Look(40) Eq(Text(), "Listed (cheapest)", "those are older")
+  local row = Look(55) Eq(Text(), "Matched (15 sell first)") Eq(row.cheaper, nil) Eq(row.advice, nil)
+  assert(Hover():find("15 at your price were listed after yours, so they sell first.", 1, true), Hover())
+  Eq(RowFrame().cells[9].text, "|cff33ccffMatched (15 sell first)|r", "no alarm")
+  assert(Under("Undercut 0") or not Under("Undercut 1")) ns.CheckUndercuts() W.Advance(5)
+  for _, p in ipairs(W.prints) do assert(not p:find("Undercut on"), p) end
+  assert(W.prints[#W.prints]:find("Nobody is undercutting"), W.prints[#W.prints])
+  -- they count in the chance to sell
+  Feed({ ["10"] = "4749,95,40,1440" }, {}, W.now - 3600) row = ns.SellList()[1]
+  Eq(row.odds.ahead, 15) assert(row.odds.chance < ns.SellChance(a, 0).chance) ns.Refresh()
+  assert(Hover():find("Others that sell first=15", 1, true), Hover())
+  -- and together with cheaper ones
+  row = Look(55, 10) Eq(Text(), "Undercut by 49c (10 cheaper)") Eq(row.cheaper.ahead, 10) Eq(row.odds.ahead, 25)
+  -- it stays after a login, and goes once they're gone
+  Look(55) ns = Load(ns.db) W.Fire("PLAYER_LOGIN") Eq(Text(), "Matched (15 sell first)")
+  Look(38) Eq(Text(), "Listed (cheapest)") Eq(ns.db.auctions[1].older, 38) Look(41) Eq(Text(), "Matched (3 sell first)")
+end)
+
+Test("matched: gear, your alts, and what you listed somewhere else", function()
+  local ns = Tagged({ SWORD, 1 }) ns.db.settings.undercut = 0 Deposits(1)
+  W.market[SWORD] = { { 9000 }, { 9000 }, { 9500 } }
+  OpenAH() ns.StartSale("20") W.Advance(2) ns.PostSale() W.Advance(3) local a = ns.db.auctions[1] Eq(a.older, 2)
+  local function Look(rows) W.market[SWORD] = rows CloseAH() W.Advance(60) OpenAH() W.Advance(5) return a.newer end
+  Eq(Look({ { 9000 }, { 9000, true }, { 9000 } }), nil, "a row for each")
+  Eq(Look({ { 9000 }, { 9000, true }, { 9000 }, { 9000 } }), 1)
+  Eq(Look({ { 9000, true, qty = 5 } }), 2, "one row for all, and one of those is yours")
+  -- an alt's aren't somebody else's
+  local alt = CopyTable(a) alt.id, alt.char, alt.older, alt.newer = 7, "Alt", nil, nil
+  ns.db.chars.Alt = CopyTable(ns.db.chars.Tester) table.insert(ns.db.auctions, alt)
+  Eq(Look({ { 9000, true, qty = 5 } }), 1) table.remove(ns.db.auctions)
+  -- not from our panel: the first look counts as what was there before
+  a.older, a.newer = nil, nil Eq(Look({ { 9000, true, qty = 4 } }), nil) Eq(Look({ { 9000, true, qty = 6 } }), 2)
+  -- it's not up any more
+  W.owned, a.newer = {}, nil Eq(Look({ { 9000, qty = 9 } }), nil) Eq(a.ended, "Likely sold")
+end)
+
+Test("matched: list it again only when going first is worth the deposit", function()
+  local ns = OursAt4749() local a = ns.db.auctions[1] a.deposit = 1700
+  W.market[ORE] = { { 4749, true, qty = 217, own = 17 }, { 5000, qty = 40 } } a.older = 0
+  CloseAH() W.Advance(60) OpenAH() W.Advance(5) Eq(a.newer, 200)
+  local function Row(perDay)
+    Feed({ ["10"] = "4749,257," .. perDay .. ",1440" }, {}, W.now - 3600) return ns.SellList()[1]
+  end
+  Eq(Row(400).advice, nil, "it may still sell") Eq(Row(40).advice, "Relist")
+  -- all of it brings 76696. going first makes it 90% instead of 17%
+  a.deposit = 100000 Eq(Row(40).advice, "Relist") a.deposit = 10000000 Eq(Row(40).advice, nil, "costs more than it brings")
+  a.deposit = 1700 a.ends = W.now + 3600 Eq(Row(40).advice, nil, "nearly over anyway") a.ends = W.now + 86000
+  local _, _, advice = ns.ListedAdvice(a) Eq(advice.price, 4749)
+  ns.CancelAuction(Row(40)) local text = Plain(W.popup.text)
+  assert(text:find("200 at your price sell before yours. List it again and yours goes first.", 1, true), text)
+  assert(text:find("Worth it", 1, true) and not text:find("New price"), text)
+  assert(not text:find("within the hour")) a.relisted = true ns.CancelAuction(Row(40))
+  assert(W.popup.text:find("within the hour"))
+  W.items[ORE][5] = 4600 Eq(Row(40).advice, "Cancel and vendor it") W.items[ORE][5] = 5
 end)
 
 Test("cancel and relist: three steps, first in line, at the new price", function()
@@ -1677,7 +1783,7 @@ end)
 Test("relist: tells you when waiting or a vendor is better", function()
   local ns = OursAt4749() Cheap(ns) local a = ns.db.auctions[1]
   local function Best(price, level, chance)
-    return ns.RelistAdvice(a, 17, { price = price, level = level or "huge", chance = chance }).best
+    return ns.RelistAdvice(a, 17, { price = price, level = level or "huge" }, chance and { chance = chance }).best
   end
   Eq(Best(1000), "relist") Eq(Best(1000, "bait"), "bait") Eq(Best(4700, "small"), "wait") Eq(Best(5), "vendor")
   Eq(Best(1000, "huge", 0.31), "wait") Eq(Best(1000, "huge", 0.2), "relist")
@@ -1695,6 +1801,31 @@ Test("relist: tells you when waiting or a vendor is better", function()
   a.ends = W.now + 3600 Eq(Best(1000), "wait", "nearly over anyway")
 end)
 
+Test("cancel and vendor it: only when a sale won't bring more", function()
+  local ns = OursAt4749() W.market[ORE] = { { 4749, true, qty = 17 }, { 5000, qty = 40 } }
+  CloseAH() W.Advance(60) OpenAH() W.Advance(5) local a = ns.db.auctions[1] a.deposit = 17000
+  -- a sale brings 76696 after the cut, and the deposit back. the next seller asks 50s
+  local function Best(vendor, chance, cheaper, qty)
+    W.items[ORE][5] = vendor
+    return ns.RelistAdvice(a, qty or 17, cheaper, chance and { chance = chance }).best
+  end
+  Eq(Best(5512, 0.99), "vendor", "pays more than the sale and the deposit") Eq(Best(5511, 0.99), nil)
+  Eq(Best(4512, 0.2), "vendor", "it won't sell, and a vendor pays the same") Eq(Best(4511, 0.2), nil)
+  Eq(Best(4512, 0.3), nil, "it might still sell") Eq(Best(4512), nil, "can't tell")
+  Eq(Best(5512, 0.5, { price = 1000, level = "bait" }), "vendor", "whoever is cheaper")
+  Eq(Best(4512, 0.5, { price = 1000, level = "huge" }), "wait")
+  Eq(Best(4512, nil, { price = 1000, level = "huge" }), "vendor")
+  Eq(Best(0, nil, { price = 1000, level = "huge" }), "relist", "no vendor buys it")
+  -- a part of it sold, with its share of the deposit
+  a.refund = 10000 Eq(Best(5512, 0.99, nil, 7), "vendor") Eq(Best(5511, 0.99, nil, 7), nil) a.refund = 0
+  -- the neutral house takes more
+  a.neutral = true Eq(Best(4037, 0.2), "vendor") Eq(Best(4036, 0.2), nil) a.neutral = nil
+  -- you asked far too little, so list it again for more
+  local rows = ns.MyMarket().houses["10"].faction.rows rows[#rows].unit = 20000 Eq(Best(5512, 0.99), nil)
+  rows[#rows].unit = 5000
+  a.ends = W.now + 3600 Eq(Best(4512, 0.2), nil, "nearly over anyway") Eq(Best(5512, 0.2), "vendor") W.items[ORE][5] = 5
+end)
+
 Test("limits: yours count right away, pairs stay in order, and reset brings back ours", function()
   local ns = OursAt4749() Cheap(ns) W.market = {} local limits = ns.db.settings.limits
   local function Level() return ns.SellList()[1].cheaper.level end
@@ -1706,7 +1837,8 @@ Test("limits: yours count right away, pairs stay in order, and reset brings back
     { { unit = 4400, qty = 1 }, { unit = 5000, qty = 60 } }, { { unit = 3000, qty = 6 }, { unit = 5000, qty = 60 } }
   Eq(Real(few), 1000) ns.SetLimit("baitUnits", 6) Eq(Real(few), 5000)
   Eq(Real(near), 4400) ns.SetLimit("baitNext", 10) Eq(Real(near), 5000)
-  Eq(Real(share), 3000) ns.SetLimit("baitNormal", 30) Eq(Real(share), 5000) ns.SetLimit("baitNormal", 50)
+  ns.SetLimit("baitNormal", 50) Eq(Real(share), 3000) ns.SetLimit("baitNormal", 30) Eq(Real(share), 5000)
+  ns.SetLimit("baitNormal", 50)
   ns.SetLimit("baitShare", 10) Eq(Real(share), 5000)
   -- the sliders move along too, and stay in range
   for _, l in ipairs(ns.LIMITS) do
@@ -1723,9 +1855,9 @@ Test("limits: yours count right away, pairs stay in order, and reset brings back
   green.SetValue(40.0001) red.SetValue(20) Eq(ns.db.settings.limits.green, 19) Eq(green.shown, 19)
   local most = W.Control("Undercut at most").setting most.SetValue(0) ns.db.settings.ignoreBait = false
   W.Control("Reset to defaults").click() limits = ns.db.settings.limits Eq(red.shown, 25)
-  Eq(ns.db.settings.undercut, 3) Eq(ns.db.settings.undercutMost, 10000) Eq(most.shown, 10000)
+  Eq(ns.db.settings.undercut, 0) Eq(ns.db.settings.undercutMost, 10000) Eq(most.shown, 10000)
   Eq(ns.db.settings.ignoreBait, true)
-  Eq(limits.green, 5) Eq(limits.red, 25) Eq(limits.baitNext, 20) Eq(limits.baitNormal, 50) Eq(limits.baitUnits, 5)
+  Eq(limits.green, 5) Eq(limits.red, 25) Eq(limits.baitNext, 20) Eq(limits.baitNormal, 30) Eq(limits.baitUnits, 5)
   Eq(limits.baitShare, 5) Eq(limits.high, 3) Eq(limits.likely, 70) Eq(limits.maybe, 30) Eq(Level(), "huge")
   ns.SetLimit("high", 9) ns = Load(ns.db) Eq(ns.db.settings.limits.high, 9, "kept") Eq(ns.db.settings.limits.red, 25)
   ns.ResetSelling() Eq(ns.db.settings.limits.high, 3) ns.SetLimit("high", 9) ns.ResetSelling()
@@ -1779,7 +1911,7 @@ Test("the game's Defaults button never unprotects a bank tab", function()
   local function Tick(box, on) box.checked = on box.scripts.OnClick(box) end
   Tick(boxes[1], true) Eq(ns.KnownTabs()[1].protected, true)
   for _, s in pairs(W.settings.all) do s.Default() end
-  Eq(ns.KnownTabs()[1].protected, true) Eq(ns.KnownTabs()[2].protected, true) Eq(ns.db.settings.undercut, 3)
+  Eq(ns.KnownTabs()[1].protected, true) Eq(ns.KnownTabs()[2].protected, true) Eq(ns.db.settings.undercut, 0)
   Eq(ns.db.settings.limits.red, 25)
   Tick(boxes[1], false) Eq(ns.KnownTabs()[1].protected, false)
 end)
@@ -1787,7 +1919,7 @@ end)
 Test("chance to sell: color, reason, and no data without sales", function()
   local ns = OursAt4749() W.frames = {} ns.RedrawWindow() ns.ShowTab("sell") Pick("Listed") W.Advance(1)
   local a, key = ns.db.auctions[1], ns.db.auctions[1].key
-  local function Cell() ns.Refresh() return RowFrame().cells[7].text end
+  local function Cell() ns.Refresh() return RowFrame().cells[8].text end
   Eq(Cell(), "|cff9d9d9dno data|r") assert(Hover():find("Chance to sell=too few sales to tell", 1, true))
   Eq(a.chance, nil)
   -- 24 hours left and 17 units: 48, 12 and 2 sold per day
@@ -1837,7 +1969,7 @@ Test("chance to sell: the undercut line says the same as the percent", function(
   local ns = OursAt4749() W.frames = {} ns.RedrawWindow() Cheap(ns)
   local function Sold(perDay)
     Feed({ ["10"] = "1000,72," .. perDay .. ",1440" }, {}, W.now - 3600)
-    ns.Refresh() return RowFrame().cells[7].text, Hover()
+    ns.Refresh() return RowFrame().cells[8].text, Hover()
   end
   -- far below yours all three times, so the row stays red
   for perDay, want in pairs({ [100] = { "ff66ff6687%", "Yours will likely still sell." },
@@ -1854,7 +1986,7 @@ end)
 Test("one button to cancel: says what happens, and keeps the item on the list", function()
   local ns = OursAt4749() W.frames = {} ns.RedrawWindow() ns.ShowTab("sell") Pick("Listed")
   local cancel = Under("Cancel") Eq(cancel.parent, RowFrame(), "on the row") Eq(cancel.enabled, true)
-  assert(TipOf(cancel):find("goes back on your To sell list, for a new price")
+  assert(TipOf(cancel):find("goes back on your To sell list.")
     and TipOf(cancel):find("lose the deposit"), TipOf(cancel))
   -- nobody is cheaper: a short question. undercut: the new price and advice too
   cancel:Click() local text = Plain(W.popup.text)
@@ -1871,6 +2003,32 @@ Test("one button to cancel: says what happens, and keeps the item on the list", 
   local untrack = Under("Untrack")
   assert(TipOf(untrack):find("^Take it off this list"), TipOf(untrack))
   untrack:Click() Eq(#ns.SellList(), 0) Eq(ns.Relisting("10"), false, "a fresh batch starts over")
+end)
+
+Test("cancel and vendor it: says why, and To sell goes on from there", function()
+  local ns = OursAt4749() ns.db.auctions[1].deposit = 17000
+  W.frames = {} ns.RedrawWindow() ns.ShowTab("sell") Pick("Listed")
+  local function Advice() return Plain(RowFrame().cells[10].text) end
+  Eq(Advice(), "") W.items[ORE][5] = 4700 ns.Refresh() Eq(Advice(), "", "it might sell")
+  Feed({ ["10"] = "4749,40,2,1440" }, {}, W.now - 3600) ns.Refresh()
+  Eq(Advice(), "|cffffcc66Cancel and vendor it|r") Eq(ns.SellList()[1].cheaper, nil)
+  assert(TipOf(RowFrame()):find("Cancel and vendor it: A sale likely won't bring more.", 1, true), TipOf(RowFrame()))
+  Under("Cancel"):Click() local text = Plain(W.popup.text)
+  assert(text:find("If it sells you get 9g 36s 96c, with the deposit back.\nA vendor pays 7g 99s.", 1, true)
+    and text:find("Chance yours still sells in time: about") and text:find("Better to cancel and vendor it"), text)
+  -- undercut, and listing it again would bring a little more than a vendor, but not with a deposit to lose
+  SweatyGuildAccountantFeed = nil W.items[ORE][5] = 948 ns.db.auctions[1].deposit = 51 Cheap(ns)
+  Eq(ns.SellList()[1].advice, "Cancel and vendor it") assert(TipOf(RowFrame()):find("A sale likely won't bring more."))
+  Under("Cancel"):Click() assert(W.popup.text:find("New price") and W.popup.text:find("Better to cancel and vendor it"))
+  W.popup.accept = nil W.Accept() Eq(ns.SellList()[1].text, "1 of 3, Cancelling") Eq(ns.SellList()[1].advice, nil)
+  W.Advance(1) Eq(ns.SellList()[1].text, "2 of 3, Get from mail")
+  W.BackMail("cancelled", "Copper Ore", 17) Mail() W.bags[1] = { id = ORE, qty = 17 } W.Advance(1) CloseAH()
+  ns.ShowTab("sell") Pick("To sell") Eq(Stages(ns), "17 Copper Ore: 3 of 3, Vendor it") Eq(#ns.Queue(), 0)
+  Eq(RowFrame().item.advice, "Vendor it!") W.Fire("MERCHANT_SHOW") ns.Refresh() Eq(Under("Vendor it").enabled, true)
+  -- half an hour later it goes by the price again
+  W.Advance(1900) ns.Refresh() Eq(RowFrame().item.advice, "Wait", "10s is low for ore")
+  Eq(Stages(ns), "17 Copper Ore: 3 of 3, Ready to post")
+  W.items[ORE][5] = 5
 end)
 
 Test("cancel: an item you put on hold stays on hold", function()
@@ -2112,7 +2270,7 @@ Test("settings: what the window opens on, for each place", function()
   for _, choice in ipairs(W.Control("Show at the guild bank").options()) do
     assert(not seen[choice.value], choice.value) seen[choice.value], n = choice.label, n + 1
   end
-  Eq(n, 24) Eq(seen["bank:Best to sell"], "Guild bank: Best to sell") Eq(seen["sell:My bags"], "Selling: My bags")
+  Eq(n, 24) Eq(seen["bank:Best to sell"], "Guild bank: Best to sell") Eq(seen["sell:My stuff"], "Selling: My stuff")
   Eq(seen["ledger:Lost deposits"], "Ledger: Lost deposits") Eq(seen.report, "Report") Eq(seen.sort, "Sort bank")
   for place, value in pairs(ns.db.settings.openOn) do assert(seen[value] or place == "byHand", place) end
   -- one for the auction house, another for the guild bank. whatever you looked at last
@@ -2133,6 +2291,10 @@ Test("settings: what the window opens on, for each place", function()
   -- the game's Defaults button, and somebody updating
   W.Control("Show at the guild bank").setting.Default() OpenBank() Eq(On(), "Guild bank, All 1") CloseBank()
   ns.db.settings.openOn = nil ns = Load(ns.db) Eq(ns.db.settings.openOn.auctionHouse, "sell:To sell")
+  -- My stuff was called My bags
+  ns.db.settings.openOn.auctionHouse = "sell:My bags" ns = Load(ns.db) W.frames = {}
+  Eq(ns.db.settings.openOn.auctionHouse, "sell:My stuff") Eq(ns.db.settings.openOn.bank, "sell:To sell")
+  OpenAH() ns.Refresh() Eq(Under("My stuff").enabled, false, "that's the one you're on")
 end)
 
 Test("settings: what the window opens on by hand", function()
@@ -2296,19 +2458,17 @@ Test("the buttons under the list are for the row you click", function()
     if daylight then FakeDaylight() end
     local ns = Tagged({ ORE, 20 }, { SWORD, 1 }) W.frames = {} ns.RedrawWindow() ns.ShowTab("sell")
     Eq(Under("Sell all").enabled, false) Eq(Under("Untrack"), nil) Eq(Under("Cancel"), nil)
-    -- nothing clicked: you see where it will be
-    local sell = Under("Sell") Eq(sell.enabled, false)
-    Clicks(RowOf("Copper Ore")) Eq(Under("Sell Copper Ore").enabled, false, "not at the auction house")
+    Clicks(RowOf("Copper Ore")) assert(Under("Untrack")) assert(Under("Not a guild item"))
     Eq(RowOf("Copper Ore").tint.shown, true) Eq(RowOf("Sword of Testing").tint.shown, false)
-    Clicks(RowOf("Sword of Testing")) Eq(Under("Sell Copper Ore"), nil) assert(Under("Sell Sword of Testing"))
-    Eq(RowOf("Copper Ore").tint.shown, false)
+    Clicks(RowOf("Sword of Testing")) assert(Under("Untrack")) Eq(RowOf("Copper Ore").tint.shown, false)
     -- a second click lets go
     Clicks(RowOf("Sword of Testing")) Eq(Under("Untrack"), nil) Eq(RowOf("Sword of Testing").tint.shown, false)
-    Eq(Under("Vendor Copper"), nil, "that's on each row")
-    -- on hold, nothing to sell
+    -- what you do most is on each row. not at the auction house, or on hold: nothing to list
+    local auction = RowOf("Sword of Testing").auction Eq(auction.enabled, false)
+    Eq(TipOf(auction), "List it on the auction house\nYou see the price first. Needs the auction house open.")
     Clicks(RowOf("Sword of Testing")) W.market = { [SWORD] = { { 9000 } } } OpenAH()
-    Eq(Under("Sell Sword").enabled, true) ns.SetHold("20", true) ns.Refresh() Eq(Under("Sell Sword").enabled, false)
-    ns.SetHold("20", false) ns.Refresh() Under("Sell Sword"):Click() W.Advance(1) Eq(ns.sale.key, "20")
+    Eq(auction.enabled, true) ns.SetHold("20", true) ns.Refresh() Eq(auction.enabled, false)
+    ns.SetHold("20", false) ns.Refresh() auction:Click() W.Advance(1) Eq(ns.sale.key, "20")
     -- the panel is open: its row stays lit, and the buttons make room
     Eq(RowOf("Sword of Testing").tint.shown, true) Eq(Under("Untrack"), nil)
     ns.PostSale() W.Advance(1) Eq(Under("Untrack"), nil)
@@ -2385,7 +2545,7 @@ Test("Vendor it on each row still to sell", function()
     -- every filter works with a vendor open
     W.bags[9] = { id = JUNK, qty = 1 } W.Fire("MERCHANT_SHOW") W.Advance(1)
     Eq(Visible(RowOf("Copper Ore").vendor), false) Pick("Undercut") Pick("Sold")
-    Pick("My bags") Eq(Visible(RowOf(W.items[JUNK][1]).vendor), false)
+    Pick("My stuff") Eq(Visible(RowOf(W.items[JUNK][1]).vendor), true)
     W.Fire("MERCHANT_CLOSED") W.items[90] = nil DaylightUI = nil
   end
 end)
@@ -2402,8 +2562,8 @@ Test("Selling only has the columns that say something about what you're looking 
     end
     local function Columns()
       local t = {}
-      for _, name in ipairs({ "Item", "Qty", "After cut", "Vendor", "Time left", "Sell chance", "Status", "Advice",
-        "Donor" }) do t[#t + 1] = Title(name) and name end
+      for _, name in ipairs({ "Item", "Qty", "After cut", "Vendor", "Profit", "Time left", "Sell chance", "Status",
+        "Advice", "Donor" }) do t[#t + 1] = Title(name) and name end
       return table.concat(t, ", ")
     end
     ns.ShowTab("sell") Eq(Columns(), "Item, Qty, After cut, Vendor, Status, Advice, Donor")
@@ -2413,14 +2573,14 @@ Test("Selling only has the columns that say something about what you're looking 
     -- undercut: now there's advice too
     W.market[SWORD] = { { 5000 }, { unit, true } } CloseAH() W.Advance(60) OpenAH() W.Advance(5) Pick("Listed 1")
     Eq(Columns(), "Item, Qty, After cut, Time left, Sell chance, Status, Advice, Donor")
-    Eq(RowOf("Sword of Testing").cells[9].text, "|cffff9966Wait|r", "just one, so maybe bait")
-    Pick("My bags 1") Eq(Columns(), "Item, Qty, After cut, Vendor, Status, Advice", "nobody donated your own")
+    Eq(RowOf("Sword of Testing").cells[10].text, "|cffff9966Wait|r", "just one, so maybe bait")
+    Pick("My stuff 1") Eq(Columns(), "Item, Qty, After cut, Vendor, Status, Advice, Donor", "the same as To sell")
     W.SaleMail("Sword of Testing", 1, unit, 0, 50) Mail() W.Advance(1) Pick("Sold 1")
     Eq(Columns(), "Item, Qty, After cut, Status, Donor") Pick("To sell 1")
     -- sorted by a column that isn't there everywhere
-    Title("Vendor"):Click() for _, f in ipairs({ "Sold 1", "My bags 1", "To sell 1" }) do Pick(f) end
+    Title("Vendor"):Click() for _, f in ipairs({ "Sold 1", "My stuff 1", "To sell 1" }) do Pick(f) end
     ns.Untrack(ns.SellList()[1]) W.Advance(1) Eq(Columns(), "")
-    assert(daylight or Says("Nothing to sell. Take something out of the guild bank, or add your own from My bags."))
+    assert(daylight or Says("Nothing to sell. Take something out of the guild bank, or sell your own from My stuff."))
     DaylightUI = nil
   end
 end)
@@ -2445,11 +2605,11 @@ Test("close to what a vendor pays: it says so on both pages, and you decide how 
   assert(TipOf(RowOf("Thing 1")):find("Vendor it! Best sold to a vendor.", 1, true), TipOf(RowOf("Thing 1")))
   assert(TipOf(RowOf("Thing 2")):find("Vendor...? It pays nearly as much, right away.", 1, true),
     TipOf(RowOf("Thing 2")))
-  for i in ipairs(prices) do Take(ns, id + i) end ns.ShowTab("sell") Check(5, 9)
+  for i in ipairs(prices) do Take(ns, id + i) end ns.ShowTab("sell") Check(5, 10)
   -- your own limit, and none at all
-  ns.SetLimit("vendor", 21) want[3] = { "Vendor...?", "ffffff66 (-21%)" } ns.Refresh() Check(5, 9)
+  ns.SetLimit("vendor", 21) want[3] = { "Vendor...?", "ffffff66 (-21%)" } ns.Refresh() Check(5, 10)
   ns.SetLimit("vendor", 0) want[2], want[3] = { "Auction it", "ff9d9d9d (-19%)" }, { "Auction it", "ff9d9d9d (-21%)" }
-  ns.Refresh() Check(5, 9)
+  ns.Refresh() Check(5, 10)
   Auctionator = W.auctionator for i in ipairs(prices) do W.items[id + i] = nil end
 end)
 
@@ -2695,15 +2855,17 @@ Test("on a page that's too wide the name gets cut off, not the end of the row", 
     function UIParent:GetWidth() return screen end
     ns.ShowTab("sell") Pick("Listed") ns.ShowTab("sell") width = SweatyGuildAccountantFrame.w
     assert(width <= screen - 20)
-    local row = RowOf(long) assert(row.cells[8].text:find("Undercut by")) assert(row.w + 26 + 32 <= width, row.w)
-    Eq(row.cells[8].w, math.min(330, row.cells[8]:GetUnboundedStringWidth() + 1), "all of the status")
+    local row = RowOf(long) assert(row.cells[9].text:find("Undercut by")) assert(row.w + 26 + 32 <= width, row.w)
+    Eq(row.cells[9].w, math.min(330, row.cells[9]:GetUnboundedStringWidth() + 1), "all of the status")
     assert(row.cells[2].w >= 60, row.cells[2].w)
   end
   UIParent.GetWidth = wide W.items[SWORD][1] = name
 end)
 
-Test("works with only Auctionator, no helper and no keys", function()
+for _, with in ipairs({ "only Auctionator", "no other addon at all" }) do
+Test("works with " .. with .. ", no helper and no keys", function()
   W.alone, W.frames = true, {}
+  if with ~= "only Auctionator" then Auctionator = nil end
   local ok, err = pcall(function()
     local ns = Tagged({ ORE, 20 }) W.Fire("PLAYER_LOGIN") Deposits(1) W.market = { [ORE] = { { 100 } } }
     Eq(SweatyGuildAccountantKeys, nil) Eq(ns.Worth(W.Link(ORE)).now, nil)
@@ -2715,10 +2877,88 @@ Test("works with only Auctionator, no helper and no keys", function()
       end
     end
     OpenAH() ns.StartSale("10") W.Advance(2) Eq(ns.sale.unit, 95) ns.PostSale() W.Advance(2) Eq(W.posts[1].unit, 95)
+    -- from now on that's a price like any other
+    Eq(ns.Worth(W.Link(ORE)).now, 100) Eq(ns.Worth(W.Link(ORE)).from, "your last search") W.Advance(2 * 86400)
+    Eq(ns.Worth(W.Link(ORE)).from, "your last search, 2 days ago") W.Advance(14 * 86400)
+    Eq(ns.Worth(W.Link(ORE)).now, nil, "too old") ns.ShowTab("bank")
     W.SaleMail("Copper Ore", 20, 1900, 95, ns.db.auctions[1].deposit) Mail() Eq(ns.OwedToGuild(), 1805)
+    Eq(ns.db.auctions[1] and ns.db.auctions[1].tsm, nil)
   end)
-  W.alone = nil
+  W.alone, Auctionator = nil, W.auctionator
   if not ok then error(err, 0) end
+end)
+end
+
+local function Scan(price, age)
+  Auctionator = { API = { v1 = { GetAuctionPriceByItemLink = function() return price end,
+    GetAuctionAgeByItemLink = function() return age end, RegisterForDBUpdate = function() end } } }
+end
+
+Test("prices: the newest one counts, or the addon you put first", function()
+  local ns = Tagged({ ORE, 20 }) local link = W.Link(ORE)
+  local function Now(first)
+    W.Control("Prices from other addons").setting.SetValue(first or "newest")
+    local worth = ns.Worth(link) return (worth.now or "none") .. " " .. (worth.from or "")
+  end
+  GiveTSM({ [ORE] = { DBMinBuyout = 70 } }) Scan(90, 0) Feed({ ["10"] = "80,5,1,60" })
+  Eq(Now(), "90 Auctionator, today") Eq(Now("tsm"), "70 TSM") Eq(Now("none"), "80 Blizzard's hourly data")
+  Scan(90, 2) Eq(Now(), "80 Blizzard's hourly data") Eq(Now("auctionator"), "90 Auctionator, 2 days ago")
+  SweatyGuildAccountantFeed = nil Eq(Now(), "70 TSM") Eq(Now("auctionator"), "90 Auctionator, 2 days ago")
+  Eq(ns.PriceNow(link, true), nil, "neither knows the neutral one")
+  -- the one you put first doesn't have it, or isn't there: the others do
+  TSM_API = nil Eq(Now("tsm"), "90 Auctionator, 2 days ago") Eq(Now(), "90 Auctionator, 2 days ago") Eq(Now("none"), "none ")
+  Auctionator = nil GiveTSM({ [ORE] = { DBMinBuyout = 70 } }) Eq(Now("auctionator"), "70 TSM") Eq(Now(), "70 TSM")
+  -- your own search goes first for an hour, and beats an older scan after that
+  ns.SawPrice("10", false, 60) Eq(Now("tsm"), "60 your last search") W.Advance(3700) Eq(Now(), "70 TSM")
+  TSM_API = nil Scan(90, 2) W.Advance(86400) Eq(Now(), "60 your last search, yesterday")
+  Scan(90, 0) Eq(Now(), "90 Auctionator, today") Auctionator = nil
+  -- the dropdown says what's missing
+  local function Choice(n) return W.Control("Prices from other addons").options()[n].label end
+  Eq(Choice(2), "Auctionator first (not installed)") Eq(Choice(3), "TSM first (not installed)") GiveTSM({}) Eq(Choice(3), "TSM first")
+  W.Control("Reset to defaults").click() Eq(ns.db.settings.prices, "newest") Auctionator = W.auctionator
+end)
+
+Test("prices: TSM knows the usual one until we do", function()
+  local ns = Tagged({ ORE, 20 }) local link = W.Link(ORE)
+  Eq(ns.Worth(link).usual, nil) GiveTSM({ [ORE] = { DBMinBuyout = 60, DBMarket = 120, DBHistorical = 100 } })
+  local worth = ns.Worth(link) Eq(worth.usual, 100, "the lower one") Eq(worth.usualFrom, "TSM") Eq(ns.NormalPrice(link), 100)
+  Eq(ns.Advice({ key = "10", worth = worth }), "Wait") Eq(ns.Worth("").usual, nil, "a line in the log without an item")
+  Eq(next(ns.MyMarket().prices["10"] or {}), nil, "no date on it, so it's not in our history")
+  GiveTSM({ [ORE] = { DBMarket = 120 } }) Eq(ns.Worth(link).usual, 120) GiveTSM({}) Eq(ns.Worth(link).usual, nil)
+  GiveTSM({ [ORE] = { DBMarket = 120 } }) History(ns, ORE, 90) Eq(ns.Worth(link).usual, 90) Eq(ns.Worth(link).usualFrom, nil)
+  ns.db.settings.prices = "tsm" Eq(ns.Worth(link).usual, 120) ns.db.settings.prices = "none" Eq(ns.Worth(link).usual, 90)
+  -- bait is skipped from the first day on
+  ns = Tagged({ ORE, 20 }) ns.db.settings.undercut = 0 GiveTSM({ [ORE] = { DBMarket = 100 } })
+  W.market[ORE] = { { 10, qty = 2 }, { 95, qty = 4 } } OpenAH() ns.StartSale("10") W.Advance(2)
+  Eq(ns.sale.unit, 95) Eq(ns.sale.bait.unit, 10)
+end)
+
+Test("sales per day: Blizzard's count for your auction house, or else TSM's for your region", function()
+  local ns = Tagged({ ORE, 20 }) local numbers = { DBMinBuyout = 100, DBRegionSoldPerDay = 240, DBNumAuctions = 480 }
+  local a = { key = "10", link = W.Link(ORE), ends = W.now + 86400, parts = {}, qty = 20, sold = 0, back = 0 }
+  Eq(ns.SellChance(a, 0), nil) GiveTSM({ [ORE] = numbers })
+  local odds = ns.SellChance(a, 0) Eq(odds.perDay, "240") Eq(odds.from, "TSM's average for your region") Eq(odds.chance, 0.99)
+  assert(ns.SellChance(a, 480).chance < 0.5) Eq(ns.MarketLines("10")[1][2], "240 sold per day")
+  local _, why = ns.BestTime("10", true, false, { 1000, 4000, 12000 }, 2000, 20) Eq(why, "About 240 sell per day.")
+  a.neutral = true Eq(ns.SellChance(a, 0), nil, "the neutral one isn't in there") a.neutral = nil
+  a.key = "10+1234" Eq(ns.SellChance(a, 0), nil, "not for each random bonus") a.key = "10"
+  Feed({ ["10"] = "100,50,100,1440" }) Eq(ns.SellChance(a, 0).perDay, "100") Eq(#ns.MarketLines("10"), 1)
+end)
+
+Test("undercuts: TSM's new prices after a login count too", function()
+  local ns = Tagged({ ORE, 20 }) Deposits(1) local numbers = { DBMinBuyout = 100 } GiveTSM({ [ORE] = numbers })
+  W.market[ORE] = { { 100 } } OpenAH() ns.StartSale("10") W.Advance(2) ns.PostSale() W.Advance(2) CloseAH()
+  local a = ns.db.auctions[1] Eq(a.unit, 95) Eq(a.tsm, 100)
+  local function Login() ns = Load(ns.db) W.Fire("PLAYER_LOGIN") W.prints = {} W.Advance(11) a = ns.db.auctions[1] return ns.SellList()[1] end
+  W.Advance(7200) Eq(Login().cheaper, nil) Eq(a.tsmAt, nil, "nothing new")
+  numbers.DBMinBuyout = 95 Eq(Login().cheaper, nil, "that's yours")
+  numbers.DBMinBuyout = 50 local row = Login() Eq(row.cheaper.price, 50) Eq(row.cheaper.from, "TSM") Eq(#W.prints, 1)
+  assert(W.prints[1]:find("Undercut on 1 item", 1, true)) Login() Eq(#W.prints, 0, "said it already")
+  -- a search since then knows better, and without other addons it doesn't count
+  ns.SawPrice("10", false, 95) Eq(ns.SellList()[1].cheaper, nil)
+  ns.MyMarket().houses = {} assert(ns.SellList()[1].cheaper) ns.db.settings.prices = "none" Eq(ns.SellList()[1].cheaper, nil)
+  -- it could be from just before you listed it
+  ns.db.settings.prices = "newest" a.t, a.tsmAt, a.tsm = W.now - 600, nil, 100 numbers.DBMinBuyout = 60 Eq(Login().cheaper, nil)
 end)
 
 Test("clicking another item always opens it, also while one is being posted", function()
@@ -2728,8 +2968,7 @@ Test("clicking another item always opens it, also while one is being posted", fu
   local function Click(key)
     for _, f in ipairs(W.frames) do
       if f.item and f.item.key == key and f.scripts.OnClick then
-        if not Under("Sell " .. f.item.name) then f.scripts.OnClick(f) end
-        if not ns.sale then Under("Sell " .. f.item.name):Click() end
+        if ns.sale then f.scripts.OnClick(f) else f.auction:Click() end
         return
       end
     end
@@ -4049,14 +4288,14 @@ Test("donate from your bags: in the guild's books, with you as the donor", funct
   local ns = Tagged({ ORE, 20 }) W.frames, W.texts = {}, {} ns.RedrawWindow() ns.ShowTab("sell")
   W.bags[2] = { id = SWORD, qty = 1 } W.bags[3] = { id = FLASK, qty = 5 }
   ns.Guild().withdrawn.Tester = { ["30"] = { qty = 5, link = W.Link(FLASK), name = "Flask of Tests", vendor = 1 } }
-  Eq(Visible(RowOf("Copper Ore").donate), false, "it's the guild's already") Pick("My bags")
+  Eq(Visible(RowOf("Copper Ore").donate), false, "it's the guild's already") Pick("My stuff")
   Eq(Visible(RowOf("Flask of Tests").donate), false, "came from the guild bank")
-  local sword = RowOf("Sword of Testing") Eq(Visible(sword.donate), true) Eq(Visible(sword.vendor), false)
+  local sword = RowOf("Sword of Testing") Eq(Visible(sword.donate), true) Eq(Visible(sword.vendor), true)
   Eq(TipOf(sword.donate), "Give it to the guild\nGoes in the guild ledger and on To sell, with you as the donor.")
   sword.donate:Click() Eq(ns.InHand("20"), 0, "asks first") Eq(W.popup.text, "Donate 1 x " .. ns.Label(W.Link(SWORD))
     .. " to the guild?") W.Accept() W.Advance(1)
   Eq(RowOf("Sword of Testing"), nil) Eq(ns.InHand("20"), 1) Pick("To sell 2")
-  Eq(RowOf("Sword of Testing").cells[10].text, ns.Me())
+  Eq(RowOf("Sword of Testing").cells[11].text, ns.Me())
   local row = ns.db.journal[#ns.db.journal]
   Eq(row.type, "Donated") Eq(row.side, "guild") Eq(row.qty, 1) Eq(row.donor, ns.Me()) Eq(row.net, 0)
   -- the bank log has nothing to do with it, also when you took out the same item before
@@ -4069,7 +4308,7 @@ Test("donate from your bags: in the guild's books, with you as the donor", funct
   Eq(ns.OwedToGuild(), W.items[SWORD][5]) assert(ns.DiscordReport("leaderboard"):find("1 " .. ns.Me(), 1, true))
   -- by mistake: cross it out and it's yours again
   BuybackItem(1) W.Advance(1) ns.Strike(row) W.Advance(1) Eq(ns.InHand("20"), 0) Eq(ns.OwedToGuild(), 0)
-  ns.ShowTab("sell", "My bags") Eq(Visible(RowOf("Sword of Testing").donate), true)
+  ns.ShowTab("sell", "My stuff") Eq(Visible(RowOf("Sword of Testing").donate), true)
 end)
 
 -- a table as text, to see if anything in it changed
@@ -4097,7 +4336,7 @@ Test("donating, or undoing it, changes nothing that was in the books already", f
   local guild, journal = ns.Guild(), ns.db.journal
   local before, rows, lots, struck = Books(), #journal, #guild.lots, #guild.struck
   assert(rows > 6 and lots > 0 and struck == 1, "something to break")
-  ns.ShowTab("sell", "My bags") local row = RowOf("Copper Ore") Eq(row.item.qty, ns.BagList()[1].qty)
+  ns.ShowTab("sell", "My stuff") local row = RowOf("Copper Ore") Eq(row.item.qty, ns.BagList()[1].qty)
   local qty, owed = row.item.qty, ns.OwedToGuild()
   row.donate:Click() W.popup = nil W.Advance(5) Eq(Books(), before, "said no")
   row.donate:Click() local yes = W.popup W.Accept() W.Advance(5) ns.ResolveDonors()
@@ -4115,7 +4354,7 @@ end)
 
 Test("donate only what's still in your bags", function()
   local ns = Tagged({ ORE, 20 }) W.frames, W.texts = {}, {} W.bags[2] = { id = SWORD, qty = 3 }
-  ns.ShowTab("sell", "My bags") RowOf("Sword of Testing").donate:Click() local yes = W.popup
+  ns.ShowTab("sell", "My stuff") RowOf("Sword of Testing").donate:Click() local yes = W.popup
   W.bags[2].qty = 1 W.Accept() Eq(ns.InHand("20"), 1) Eq(ns.db.journal[2].qty, 1)
   W.popup = yes W.Accept() Eq(ns.InHand("20"), 1) Eq(#ns.db.journal, 2)
   W.bags[2].qty = 9 W.popup = yes W.Accept() Eq(ns.InHand("20"), 4, "never more than you said")
@@ -4128,12 +4367,13 @@ Test("your own item: picked from your bags, priced and sold like the rest, but n
     local ns = Tagged({ ORE, 20 })
     W.bags[2] = { id = SWORD, qty = 1 } W.market = { [SWORD] = { { 20000 } }, [ORE] = { { 100 } } }
     ns.ShowTab("sell") Eq(RowOf(W.items[SWORD][1]), nil, "not on To sell")
-    Under("My bags 1"):Click() Clicks(RowOf(W.items[SWORD][1])) Under("Add Sword"):Click() W.Advance(1)
+    Under("My stuff 1"):Click() local bag = RowOf(W.items[SWORD][1]) Eq(bag.queued.checked, false)
+    bag.queued:Click() W.Advance(1) Eq(#ns.SellList(), 2) Eq(bag.queued.checked, true, "ticked, and still there")
     Under("To sell 2"):Click() local row = RowOf(W.items[SWORD][1])
-    Eq(row.cells[8].text, "|cffffffffIn your bags|r") Eq(row.cells[10].text, "|cff33ccffMine|r")
+    Eq(row.cells[9].text, "|cffffffffIn your bags|r") Eq(row.cells[11].text, "|cff33ccffMine|r")
     row.scripts.OnEnter(row)
     Clicks(row) assert(Under("Untrack")) Eq(Under("Not a guild item"), nil, "it never was one")
-    OpenAH() Eq(#ns.Queue(), 2) Under("Sell Sword"):Click() W.Advance(2)
+    OpenAH() Eq(#ns.Queue(), 2) RowOf(W.items[SWORD][1]).auction:Click() W.Advance(2)
     local title = "Listing 1 x |T134400:20|t " .. W.Link(SWORD):gsub("|h%[(.-)%]|h", "|h%1|h") .. " (mine)"
     Eq(ns.sale.unit, 19000, "undercuts like any other") assert(daylight or Says(title))
     ns.PostSale() W.Advance(1)
@@ -4184,12 +4424,72 @@ Test("your own and the guild's of the same item: two rows, each with its own tic
   ns = Load(ns.db) Eq(Mine().qty, 5) ns.Untrack(Mine()) Eq(Mine(), nil) Eq(#ns.OtherItems(), 1) Eq(#ns.Character().mine, 0)
 end)
 
+Test("My stuff works like To sell: same columns, tick box and buttons, and it says whose it is", function()
+  for _, daylight in ipairs({ false, true }) do
+    if daylight then FakeDaylight() end
+    local ns = Tagged({ ORE, 20 }) W.frames, W.texts = {}, {} Deposits(1)
+    W.bags[2] = { id = SWORD, qty = 1 } W.bags[3] = { id = FLASK, qty = 5 }
+    ns.Guild().withdrawn.Tester = { ["30"] = { qty = 5, link = W.Link(FLASK), name = "Flask of Tests", vendor = 1 } }
+    W.market = { [SWORD] = { { 20000 } }, [FLASK] = { { 5000, qty = 9 } }, [ORE] = { { 100 } } }
+    local function Books()
+      local rows = 0 for _, r in ipairs(ns.db.journal) do if r.side == "guild" then rows = rows + 1 end end
+      return Dump(ns.Guild().lots) .. Dump(ns.Guild().withdrawn) .. rows
+    end
+    local function Report() return (ns.DiscordReport("all"):gsub("CASHIER[^\n]+", "")) end
+    local before, report = Books(), Report()
+    local function On(name) local t, row = {}, RowOf(name)
+      for _, b in ipairs({ "queued", "auction", "vendor", "donate", "cancel" }) do
+        if Visible(row[b]) then t[#t + 1] = b .. (row[b].enabled == false and " (gray)" or "") end
+      end
+      return table.concat(t, ", ")
+    end
+    ns.ShowTab("sell") Eq(On("Copper Ore"), "queued, auction (gray), vendor (gray)")
+    local sold, stuff, listed = Under("Sold 0"), Under("My stuff 2"), Under("Listed 0")
+    local function Gap(a, b) return b.point[2] - a.point[2] - a:GetWidth() end
+    Eq(Gap(listed, Under("Undercut 0")), 6) Eq(Gap(sold, stuff), 24, "last, and a bit apart")
+    local lines = {}
+    for _, t in ipairs(W.textures) do if t.point and t.point[2] == stuff then table.insert(lines, t) end end
+    Eq(#lines, 1, "a line in the gap") Eq(lines[1].point[1], "CENTER") Eq(lines[1].point[3], "LEFT")
+    Eq(lines[1].point[4], -12, "in the middle of it") Eq(lines[1].w, 1) assert(lines[1].h > 10)
+    Eq(RowOf("Sword of Testing"), nil, "yours isn't with the guild's until you tick it") Pick("My stuff 2")
+    Eq(On("Sword of Testing"), "queued, auction (gray), vendor (gray), donate")
+    Eq(On("Flask of Tests"), "queued, auction (gray), vendor (gray)", "came from the guild bank") Eq(RowOf("Copper Ore"), nil)
+    Eq(RowOf("Sword of Testing").cells[11].text, "|cff33ccffMine|r") Eq(RowOf("Flask of Tests").cells[11].text, "")
+    -- the vendor: same question, nothing in the guild's books
+    W.Fire("MERCHANT_SHOW") W.Advance(1) Eq(On("Sword of Testing"), "queued, auction (gray), vendor, donate")
+    RowOf("Flask of Tests").vendor:Click() assert(W.popup.text:find("out of the guild bank. Only say yes if")) W.popup = nil
+    RowOf("Sword of Testing").vendor:Click() assert(W.popup.text:find("^Sell 1 x ")) W.Accept() W.Advance(6)
+    Eq(RowOf("Sword of Testing"), nil) Eq(W.bags[2], nil) Eq(Books(), before) Eq(ns.OwedToGuild(), 0)
+    W.Fire("MERCHANT_CLOSED") W.bags[2] = { id = SWORD, qty = 1 } W.Fire("BAG_UPDATE_DELAYED") W.Advance(1)
+    -- the auction house: straight to the price
+    OpenAH() ns.ShowTab("sell", "My stuff") Eq(On("Sword of Testing"), "queued, auction, vendor (gray), donate")
+    RowOf("Sword of Testing").auction:Click() W.Advance(2) Eq(ns.sale.id, "mine:20") Eq(ns.sale.own, true)
+    Eq(ns.sale.lowest, 20000) Eq(#W.owned, 0, "you see the price first")
+    Eq(RowOf("Sword of Testing").tint.shown, true) Eq(On("Sword of Testing"), "queued, auction, vendor (gray)")
+    -- with that open, a click on the next one goes on with it. it came out of the guild bank, so it asks
+    Clicks(RowOf("Flask of Tests")) Eq(ns.sale.id, "mine:20") assert(W.popup.text:find("out of the guild bank"))
+    ns.PostSale() W.Advance(3) W.Accept() W.Advance(2) Eq(ns.sale.id, "mine:30") Eq(ns.sale.qty, 5)
+    ns.PostSale() W.Advance(3) Eq(#ns.db.auctions, 2) Eq(#ns.OpenAuctions("guild", ns.GuildKey()), 0)
+    Eq(ns.OwedToGuild(), 0) Eq(Report(), report) Eq(Books(), before, "the guild's stays as it was")
+    -- more of what you put on hold: you want to sell it after all
+    ns.db.auctions = {} ns.AddMine({ key = "40", link = W.Link(JUNK), name = "Broken Tooth", qty = 1 })
+    W.bags[4] = { id = JUNK, qty = 1 } ns.SetHold("mine:40", true) W.bags[4].qty = 3 ns.AuctionMine(ns.OtherItems()[1])
+    Eq(ns.InHand("mine:40"), 3) Eq(ns.OnHold("mine:40"), false) Eq(ns.sale.id, "mine:40") ns.CancelSale() ns.DropMine("mine:40")
+    -- the auction house doesn't take it: it stays where it is
+    W.bags[4] = { id = JUNK, qty = 2 } local valid = C_AuctionHouse.IsSellItemValid
+    C_AuctionHouse.IsSellItemValid = function() return false end ns.Refresh() RowOf("Broken Tooth").auction:Click()
+    assert(W.prints[#W.prints]:find("can't list that")) Eq(ns.InHand("mine:40"), 0) C_AuctionHouse.IsSellItemValid = valid
+    DaylightUI = nil
+  end
+end)
+
 Test("what came out of the guild bank isn't yours without asking, and soulbound things aren't listed", function()
   W.frames, W.texts = {}, {}
   local ns = Reset() ns.Guild().autoTag = false
   W.bank = { { id = ORE, qty = 20 } } OpenBank() AutoStoreGuildBankItem(1, 1) W.Advance(5)
   W.bags[5] = { id = FLASK, qty = 1, bound = true }
-  ns.ShowTab("sell") Under("My bags 1"):Click() Clicks(RowOf("Copper Ore")) Under("Add Copper"):Click()
+  ns.ShowTab("sell") Under("My stuff 1"):Click() RowOf("Copper Ore").queued:Click()
+  Eq(RowOf("Copper Ore").queued.checked, false, "not until you say yes")
   Eq(#ns.SellList(), 0) assert(W.popup.text:find("out of the guild bank")) W.Accept() Eq(ns.SellList()[1].mine, true)
   ns.Untrack(ns.SellList()[1])
   -- with some of your own too, only those
@@ -4461,7 +4761,7 @@ Test("every auction house has its own prices, and the helper gets them all", fun
   W.market[ORE] = { { 100, true } } ash.bank = { { id = ORE, qty = 20 } } W.bank = ash.bank
   OpenBank() Take(ns, ORE) CloseBank() Sell(ns, "10") ns.SawPrice("10", false, 90, nil, nil, { { 90, 1 } })
   W.SaleMail("Copper Ore", 20, 2000, 100, ns.db.auctions[1].deposit) Mail() Eq(ns.SoldWithin("10", 24, true), 1)
-  local market = Dump(ns.MyMarket())
+  Eq(ns.PriceUsual(W.Link(ORE)), 100) local market = Dump(ns.MyMarket())
 
   ns = Play(rowan) Eq(SweatyGuildAccountantKeys.houses, "114 117 124 125") Eq(ns.Market("10").price, 700)
   Eq(ns.Market("10", true), nil, "not fetched yet") Eq(ns.MarketTime(), t - 3600) Eq(ns.PriceUsual(W.Link(ORE)), 700)
@@ -4631,7 +4931,8 @@ Test("the settings are in the game's look, also with DaylightUI's window open", 
     W.OpenPage("Data") W.OpenPage("Blizzard auction data") W.OpenPage("Data")
     local boxes = {}
     for _, f in ipairs(W.frames) do if f.template == "UICheckButtonTemplate" then boxes[#boxes + 1] = f end end
-    Eq(#boxes, 9, "8 tabs and the backup") Eq(boxes[1].checked, false) Eq(boxes[9].checked, true)
+    table.remove(boxes, 1) Eq(#boxes, 9, "8 tabs and the backup, after the one for lost deposits")
+    Eq(boxes[1].checked, false) Eq(boxes[9].checked, true)
     boxes[1].checked = true boxes[1]:Click() Eq(ns.KnownTabs("Dawn Patrol")[1].protected, true)
     Eq(ns.KnownTabs("Moon Crew")[1].protected, false)
     Under("Moon Crew"):Click() Eq(boxes[1].checked, false) assert(Says("0 to sell, 0 listed"))
@@ -4661,6 +4962,104 @@ Test("an auction that comes back is with the character that listed it", function
   W.owned[1] = { auctionID = 900, itemKey = { itemID = ORE }, itemLink = W.Link(ORE), status = 0, quantity = 7,
     buyoutAmount = 100, timeLeftSeconds = 80000 }
   OpenAH() W.Advance(20) CloseAH() Eq(ns.db.auctions[1].qty, 7) Eq(ns.db.auctions[1].guild, nil) Eq(Lot(ns, 1).hand, 20)
+end)
+
+Test("profit: after the cut and the deposits an item lost, once something lost one", function()
+  for _, daylight in ipairs({ false, true }) do
+    if daylight then FakeDaylight() end
+    W.frames, W.texts = {}, {}
+    Auctionator = { API = { v1 = { GetAuctionAgeByItemLink = function() return 0 end,
+      GetAuctionPriceByItemLink = function(_, link) return link:find("item:10:") and 100 or 3000 end } } }
+    local ns = Tagged({ ORE, 20 }, { SWORD, 1 }) W.market = { [ORE] = { { 100 } }, [SWORD] = { { 3000 } } }
+    local function Cell(name) return Plain(RowOf(name).cells[6].text) end
+    local function Title()
+      for _, f in ipairs(W.frames) do
+        if f.label and f.label:GetText() == "Profit" and Visible(f) and Visible(f.label) then return f end
+      end
+    end
+    OpenAH() ns.StartSale("10") W.Advance(1) ns.PostSale() W.Advance(1) ns.StartSale("20") W.Advance(1) ns.PostSale()
+    W.Advance(1) ns.ShowTab("sell") Pick("Listed") Eq(Title(), nil, "nothing lost") Eq(Cell("Copper Ore"), "")
+    local ore, sword = ns.db.auctions[1], ns.db.auctions[2] local unit = ore.unit
+    -- half of the ore sells, the rest expires with half of the deposit. the sword gets cancelled
+    W.SaleMail("Copper Ore", 10, unit * 10, unit / 2, 100) Mail() W.Advance(25 * 3600)
+    W.owned = {} W.BackMail("expired", "Copper Ore", 10) Mail()
+    W.BackMail("cancelled", W.items[SWORD][1], 1) Mail() Eq(Lot(ns, 1).fees, 100) Eq(Lot(ns, 2).fees, 50)
+    W.bags = { { id = ORE, qty = 10 }, { id = SWORD, qty = 1 } } W.Fire("BAG_UPDATE_DELAYED")
+    W.Advance(1) Pick("To sell") assert(Title())
+    local rows = ns.SellList() Eq(rows[1].fees, 100) Eq(rows[2].fees, 50)
+    for _, r in ipairs(rows) do if r.stage == "booked" then Eq(r.fees, 0, "sold before that was lost") end end
+    local item = RowOf("Copper Ore").item Eq(item.profit, item.total - 100)
+    Eq(Cell("Copper Ore"), Plain(ns.Coins(item.profit)))
+    Eq(item.advice, "Auction it", "what's lost doesn't count for what to do next")
+    Pick("Sold") Eq(Title(), nil) Pick("To sell")
+    local tip = TipOf(RowOf("Copper Ore")) assert(tip:find("Deposits lost so far=1s", 1, true))
+    assert(Plain(tip):find("Profit after those=" .. Cell("Copper Ore"), 1, true), tip)
+    Title().scripts.OnEnter(Title()) Title():Click() assert(RowOf("Copper Ore"))
+
+    -- a part of it goes up again: the loss goes along with the units, and it's never there twice
+    CloseAH() OpenAH() ns.StartSale("10") W.Advance(1) ns.EditSale("qty", 4) ns.PostSale() W.Advance(1)
+    local function Fees() local n = 0 for _, r in ipairs(ns.SellList()) do n = n + r.fees end return n end
+    Eq(ns.SellList()[1].fees, 60) Eq(ns.SellList()[3].fees, 40) Eq(Fees(), 150)
+    W.SaleMail("Copper Ore", 4, ns.db.auctions[1].unit * 4, 0, ns.db.auctions[1].deposit) Mail() Eq(Fees(), 150)
+    local sold = ns.SellList()[3] Eq(sold.stage, "booked") Eq(sold.fees, 40)
+    Pick("Sold") Eq(RowOf("Copper Ore").item.profit, RowOf("Copper Ore").item.total - RowOf("Copper Ore").item.fees)
+    local net = 0 for _, r in ipairs(ns.SellList()) do if r.stage == "booked" then net = net + r.total - r.fees end end
+    Eq(net, ns.OwedToGuild() + 60 + 50, "the rest is on what's still to sell")
+
+    -- the sword costs more in deposits than it's worth: in red, below zero
+    W.takeFromBags = nil C_AuctionHouse.PostItem({ slot = 2 }, 2, 1, nil, 40) W.Advance(1) Pick("Listed")
+    local cell = RowOf(W.items[SWORD][1]).cells[6].text
+    Eq(RowOf(W.items[SWORD][1]).item.profit, 38 - 50)
+    assert(cell:find("^|cffff6666%-12|A:coin%-copper"), cell) CloseAH() DaylightUI = nil
+  end
+  Auctionator = W.auctionator
+end)
+
+Test("profit: your own items lose deposits too, and that's never the guild's", function()
+  local ns = Tagged({ ORE, 20 }) W.bags[2] = { id = ORE, qty = 10 } W.market[ORE] = { { 100 } }
+  local function Mine() for _, r in ipairs(ns.SellList()) do if r.mine then return r end end end
+  ns.AddMine(ns.OtherItems()[1]) Eq(Mine().fees, 0) OpenAH() ns.StartSale("mine:10") W.Advance(1)
+  W.takeFromBags = nil ns.PostSale() W.bags[2] = nil W.Advance(25 * 3600) W.owned = {}
+  local deposit = ns.db.auctions[1].deposit
+  W.BackMail("expired", "Copper Ore", 10) Mail() W.bags[2] = { id = ORE, qty = 10 }
+  Eq(Mine().fees, deposit) Eq(ns.SellList()[1].fees, 0) Eq(ns.OwedToGuild(), 0)
+  ns.StartSale("mine:10") W.Advance(1) ns.EditSale("qty", 4) ns.PostSale() W.bags[2].qty = 6 W.Advance(1)
+  local a = ns.db.auctions[1] W.SaleMail("Copper Ore", 4, a.unit * 4, 0, a.deposit) Mail()
+  Eq(Mine().qty, 6) Eq(Mine().fees, deposit * 0.6) Eq(ns.OwedToGuild(), 0) Eq(ns.Totals("personal").fees, deposit)
+end)
+
+Test("lost deposits: the guild pays, unless you say you do", function()
+  local ns = Tagged({ SWORD, 1 })
+  local function Lose(why)
+    C_AuctionHouse.PostItem({ slot = 1 }, 2, 1, nil, 10000)
+    W.Advance(why == "expired" and 25 * 3600 or 60) W.BackMail(why, W.items[SWORD][1], 1) Mail()
+  end
+  Lose("cancelled") Eq(ns.OwedToGuild(), -50) Eq(ns.SellList()[1].fees, 50) Eq(ns.Guild().coverDeposits, nil, "off")
+  W.frames, W.texts = {}, {} W.OpenPage("Data") assert(Says("I pay them myself")) local box
+  for _, f in ipairs(W.frames) do if f.template == "UICheckButtonTemplate" then box = f break end end
+  Eq(box.checked, false) local before = Dump(ns.db.journal)
+  box.checked = true box:Click() Eq(ns.Guild().coverDeposits, true)
+  Eq(Dump(ns.db.journal), before, "only counts from now on") Eq(ns.OwedToGuild(), -50)
+
+  Lose("expired") Lose("cancelled") Eq(ns.OwedToGuild(), -50) Eq(Lot(ns, 1).fees, 50) Eq(ns.SellList()[1].fees, 50)
+  Eq(Lot(ns, 1).hand, 1) Eq(Lot(ns, 1).tries, 3) local me = ns.Totals("personal") Eq(me.fees, 100) Eq(me.net, -100)
+  local r = ns.db.journal[#ns.db.journal] Eq(r.side, "personal") Eq(r.covered, true) Eq(r.donor, nil) Eq(r.lot, nil)
+  W.frames, W.texts = {}, {} ns.RedrawWindow() ns.ShowTab("ledger") Pick("My own") Pick("Lost deposits 2")
+  assert(TipOf(RowOf(W.items[SWORD][1])):find("The guild's item. You pay for its lost deposits.", 1, true))
+  Pick("The guild's") Pick("Lost deposits 1") ns.ShowTab("ledger")
+
+  -- not a guild item after all, and then it is: what you paid stays yours
+  local first = ns.db.journal[1] ns.Strike(first) Lose("expired") ns.Restore(first)
+  Eq(ns.OwedToGuild(), -50) Eq(ns.Totals("personal").fees, 150) Eq(Lot(ns, 1).fees, 50)
+  -- it sells: the guild gets all of it, minus the cut and the one from before
+  C_AuctionHouse.PostItem({ slot = 1 }, 2, 1, nil, 10000) W.Advance(60)
+  W.SaleMail(W.items[SWORD][1], 1, 10000, 500, 50) Mail() Eq(ns.OwedToGuild(), 9500 - 50)
+
+  -- off again. and your choice stays yours when you take over somebody else's books, but comes back with your own
+  local text = ns.BackupText(ns.GuildKey()) W.OpenPage("Data") Eq(box.checked, true) box.checked = false box:Click()
+  Eq(ns.Guild().coverDeposits, nil) ns.PutBack(ns.ReadBackup(text)) Eq(ns.Guild().coverDeposits, true)
+  local guild = ns.GuildKey() ns = Play({ me = "Cleo", surname = "Reed", guild = guild }, {})
+  ns.PutBack(ns.ReadBackup(text)) Eq(ns.OwedToGuild(), 9450) Eq(ns.Guild().coverDeposits, nil)
 end)
 
 for _, t in ipairs(tests) do

@@ -6,8 +6,7 @@
 ## Category: Auction House
 ## Group: SweatyGuildAccountant
 ## SavedVariables: SweatyGuildAccountantDB, SweatyGuildAccountantExport
-## Dependencies: Auctionator
-## OptionalDeps: DaylightUI, WaylaidCost, SweatyGuildAccountant_Data
+## OptionalDeps: Auctionator, TradeSkillMaster, DaylightUI, WaylaidCost, SweatyGuildAccountant_Data
 ## IconTexture: Interface\AddOns\SweatyGuildAccountant\icon
 ## AddonCompartmentFunc: SweatyGuildAccountant_Toggle
 

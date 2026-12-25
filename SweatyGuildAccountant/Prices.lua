@@ -1,5 +1,5 @@
--- what things are worth. prices come from Auctionator (only the API they document) and from Blizzard's
--- own auction data, if you run the helper. want another source? this is the only file to touch
+-- what things are worth. prices come from whatever is there: Auctionator, TSM (only the API they document), Blizzard's
+-- own auction data if you run the helper, and your own searches. want another source? this is the only file to touch
 local _, ns = ...
 local CALLER = "SweatyGuildAccountant"
 local HOUR, DAY = 3600, 86400
@@ -217,37 +217,85 @@ function ns.Age(days)
   return days <= 0 and "today" or days == 1 and "yesterday" or days .. " days ago"
 end
 
+-- which addon's prices go first, see settings.prices in Core.lua
+local function AddonsOff() return ns.db.settings.prices == "none" end
+
+function ns.HasAuctionator() return Auctionator ~= nil and Auctionator.API ~= nil and Auctionator.API.v1 ~= nil end
+function ns.HasTSM() return TSM_API ~= nil end
+
 -- the lowest price in Auctionator's last scan, and how many days old that is
 local function ScanPrice(link)
+  if AddonsOff() or not ns.HasAuctionator() then return nil end
   local price = Auctionator.API.v1.GetAuctionPriceByItemLink(CALLER, link)
   if price and price > 0 then return price, Auctionator.API.v1.GetAuctionAgeByItemLink(CALLER, link) end
 end
 function ns.LastScan(link) return ScanPrice(link) or 0 end
 
-function ns.PriceNow(link)
-  local price, age = ScanPrice(link)
-  if price and age == 0 then return price, age end
-  local market = ns.Market(ns.ItemKey(link), false)
-  if market and market.price then return market.price, 0 end
-  return price, age
+-- one of TSM's numbers for your faction's auction house or your region. it reads them when you log in, and doesn't say
+-- how old they are
+local function TSM(source, key)
+  -- no key: the bank's log can have a line without an item
+  if AddonsOff() or not ns.HasTSM() or not key then return nil end
+  return (TSM_API.GetCustomPriceValue(source, "i:" .. key:match("^%d+")))
+end
+function ns.LastTSM(key) return ns.HasTSM() and (TSM("DBMinBuyout", key) or 0) or nil end
+
+local function LastSeen(key, neutral)
+  local seen = ns.MyMarket().houses[key]
+  return seen and seen[neutral and "neutral" or "faction"]
 end
 
--- the best price we have without asking the auction house, and where it's from
-function ns.StoredPrice(link, neutral)
-  local market = ns.Market(ns.ItemKey(link), neutral or false)
-  local price, age
-  if not neutral then price, age = ScanPrice(link) end
-  if market and market.price and age ~= 0 then return market.price, "Blizzard's hourly data" end
-  if not price then return nil end
-  return price, "Auctionator, " .. ns.Age(age)
+local MAX_DAYS, MIN_DAYS = 14, 3
+local function Today() return math.floor(time() / DAY) end
+
+-- how fast it sells: { perHour, perDay, sold, from }. Blizzard's data counts the sales at your auction house. TSM has
+-- the average of all of them in your region, without telling random bonuses apart
+local function Speed(key, neutral)
+  local market = ns.Market(key, neutral)
+  if market and market.perHour then
+    return { perHour = market.perHour, perDay = market.perDay, sold = market.sold,
+      from = ("%d hours of sales data"):format(market.hours) }
+  end
+  local perDay = not neutral and key:find("^%d+$") and TSM("DBRegionSoldPerDay", key)
+  if perDay then return { perHour = perDay / 24, perDay = perDay, from = "TSM's average for your region" } end
+end
+
+-- how many units are listed, at any price. 0 if we don't know
+local function Listed(key, neutral)
+  local market = ns.Market(key, neutral)
+  return market and market.listed or not neutral and TSM("DBNumAuctions", key) or 0
+end
+
+-- the best price we have without asking the auction house: the newest one, unless you want an addon to go first.
+-- returns the price, how many days old it is (nil if we can't know) and where it's from
+function ns.PriceNow(link, neutral)
+  local key, first = ns.ItemKey(link), ns.db.settings.prices
+  local seen, market = LastSeen(key, neutral), ns.Market(key, neutral or false)
+  if seen and not seen.price then seen = nil end
+  if seen and seen.t > time() - HOUR then return seen.price, 0, "your last search" end
+  local scan, age, tsm
+  if not neutral then -- addons only know your faction's
+    scan, age = ScanPrice(link)
+    tsm = TSM("DBMinBuyout", key)
+  end
+  if tsm and first == "tsm" then return tsm, nil, "TSM" end
+  if scan and (age == 0 or first == "auctionator") then return scan, age, "Auctionator" end
+  if market and market.price then return market.price, 0, "Blizzard's hourly data" end
+  if tsm then return tsm, nil, "TSM" end
+  local days = seen and Today() - math.floor(seen.t / DAY)
+  if days and days < (scan and (age or MAX_DAYS) or MAX_DAYS) then return seen.price, days, "your last search" end
+  return scan, age, scan and "Auctionator"
+end
+
+-- "Auctionator, yesterday"
+function ns.PriceFrom(from, age)
+  if from == "Auctionator" or age and age > 0 then return from .. ", " .. ns.Age(age) end
+  return from
 end
 
 -- the usual price is the median of the last 14 days. Auctionator doesn't share its history, so we keep our
 -- own, and it starts out empty. each day counts with its lowest price, or one evening of somebody buying
 -- out the cheap ones would look normal
-local MAX_DAYS, MIN_DAYS = 14, 3
-local function Today() return math.floor(time() / DAY) end
-
 local function Record(link)
   local price, age = ns.PriceNow(link)
   if not price or age ~= 0 then return end
@@ -258,7 +306,14 @@ local function Record(link)
   for day in pairs(entry.days) do if day <= today - MAX_DAYS then entry.days[day] = nil end end
 end
 
--- returns the price and how many days it's based on
+-- TSM has the average of two weeks and of two months. those count more than just the cheapest ones, so they're higher
+-- than ours. the lower of the two comes closest
+local function UsualTSM(key)
+  local weeks, months = TSM("DBMarket", key), TSM("DBHistorical", key)
+  return weeks and months and math.min(weeks, months) or weeks or months
+end
+
+-- returns the price and how many days it's based on. until we have enough days it's TSM's, the third result says so
 function ns.PriceUsual(link)
   Record(link)
   local entry = ns.MyMarket().prices[ns.ItemKey(link)]
@@ -266,6 +321,8 @@ function ns.PriceUsual(link)
   for day, price in pairs(entry and entry.days or {}) do
     if day > today - MAX_DAYS then prices[#prices + 1] = price end
   end
+  local tsm = (#prices < MIN_DAYS or ns.db.settings.prices == "tsm") and UsualTSM(ns.ItemKey(link))
+  if tsm then return tsm, MAX_DAYS, "TSM" end
   if #prices == 0 then return nil, 0 end
   table.sort(prices)
   local mid = math.floor((#prices + 1) / 2)
@@ -283,11 +340,11 @@ end
 -- all of it per unit. usual needs a few days of history, normal is only good for a warning
 function ns.Worth(link)
   if ns.VendorOnly(link) then return { vendorOnly = true, days = 0, vendor = ns.VendorPrice(link) } end
-  local now, age = ns.PriceNow(link)
-  local normal, days = ns.PriceUsual(link)
+  local now, age, from = ns.PriceNow(link)
+  local normal, days, usualFrom = ns.PriceUsual(link)
   return {
-    now = now, age = age, afterCut = now and math.floor(now * (1 - ns.Cut())),
-    usual = days >= MIN_DAYS and normal or nil, normal = normal, days = days,
+    now = now, from = now and ns.PriceFrom(from, age), afterCut = now and math.floor(now * (1 - ns.Cut())),
+    usual = days >= MIN_DAYS and normal or nil, usualFrom = usualFrom, normal = normal, days = days,
     vendor = ns.VendorPrice(link),
   }
 end
@@ -347,18 +404,34 @@ function ns.Fill(link)
   return fills[ns.ItemID(link)]
 end
 
--- Auctionator only says how many days old a price is. so we keep the one from when you listed something,
--- and note the time when a later scan has another
+-- Auctionator only says how many days old a price is, and TSM not even that. so we keep the one from when you listed
+-- something, and note the time when they have another one later
+local function Note(a, field, price, t)
+  if a[field] and price > 0 and price ~= a[field] then a[field .. "At"] = t end
+  if price > 0 or not a[field] then a[field] = price end
+end
 function ns.NoteScans()
   for _, a in ipairs(ns.db.auctions) do
-    local price = SameHouse(a.char) and ns.LastScan(a.link) or 0
-    if a.scan and price > 0 and price ~= a.scan then a.scanAt = time() end
-    if price > 0 or not a.scan then a.scan = price end
+    local here = SameHouse(a.char)
+    Note(a, "scan", here and ns.LastScan(a.link) or 0, time())
+    -- it gets a new copy about once an hour, so what's new to us can be that old
+    if here and ns.HasTSM() then Note(a, "tsm", ns.LastTSM(a.key), time() - HOUR) end
   end
 end
 
+-- TSM has new prices right after you log in
+ns.On("PLAYER_LOGIN", function()
+  if not ns.HasTSM() then return end
+  C_Timer.After(10, function()
+    ns.NoteScans()
+    ns.WarnUndercut()
+    ns.Changed()
+  end)
+end)
+
 -- a scan also updates the history of everything we've shown before, even if you never visit the bank
 ns.On("PLAYER_LOGIN", function()
+  if not ns.HasAuctionator() then return end
   local waiting
   Auctionator.API.v1.RegisterForDBUpdate(CALLER, function()
     if waiting then return end
@@ -542,7 +615,7 @@ function ns.VendorOnly(link)
   if junk or quality == 0 then return "Junk, for a vendor" end
   if (vendor or 0) == 0 or quality > 2 or IsRaidRecipe(quality, level, class, sub) then return nil end
   -- Auctionator remembers what the vendors you've been to sell for gold and never run out of
-  local Sells = Auctionator.API.v1.GetVendorPriceByItemID
+  local Sells = ns.HasAuctionator() and Auctionator.API.v1.GetVendorPriceByItemID
   if Sells and Sells(CALLER, ns.ItemID(link)) then return "Vendors sell it too" end
   if class == C.Consumable and COMMON[name:match("^Scroll of (%a+)")] then return "Common, for a vendor" end
 end
@@ -638,17 +711,25 @@ end
 -- first price with real quantity behind it, so skip what's below that. how much is in the settings
 local ENOUGH = 10 -- units on sale to judge by without any history
 
--- rows = { { unit, qty, mine } }. returns the listing to go by (nil if it's all bait), the bait we skipped
--- as { unit, qty } or "unsure" when there's too little to tell, and the listing after it
+-- below this, a few units can be bait. alone = there's no next price to compare with, or we don't know how many units
+-- it is. then it takes at least half off
+local function FarBelow(normal, alone)
+  local off = ns.db.settings.limits.baitNormal
+  return normal * (1 - (alone and math.max(50, off) or off) / 100)
+end
+
+-- rows = { { unit, qty, mine, own = how many of those are yours, nil if we can't tell } }. returns the listing to go by
+-- (nil if it's all bait), the bait we skipped as { unit, qty } or "unsure" when there's too little to tell, and the
+-- listing after it
 function ns.RealPrice(link, rows)
   table.sort(rows, function(a, b) return a.unit < b.unit end)
   local cheapest, limits = rows[1], ns.db.settings.limits
   if not ns.db.settings.ignoreBait or not cheapest or cheapest.mine then return cheapest end
   local normal, others = ns.NormalPrice(link), 0
-  for _, r in ipairs(rows) do if not r.mine then others = others + r.qty end end
+  for _, r in ipairs(rows) do others = others + r.qty - (r.own or r.mine and r.qty or 0) end
 
   -- go up until there are more units than bait would have
-  local far = normal and normal * (1 - limits.baitNormal / 100)
+  local far = normal and FarBelow(normal)
   local skipped, real = 0, nil
   for _, r in ipairs(rows) do
     local most = math.max(1, others * limits.baitShare / 100)
@@ -659,7 +740,7 @@ function ns.RealPrice(link, rows)
   if skipped == 0 or not normal and not real then return cheapest end
 
   local gap = 1 - limits.baitNext / 100
-  local nearNormal = normal and cheapest.unit >= (real and normal * gap or far)
+  local nearNormal = normal and cheapest.unit >= (real and normal * gap or FarBelow(normal, true))
   local nearNext = real and cheapest.unit > real.unit * gap
   if nearNormal or nearNext then return cheapest end
   if not normal and others < ENOUGH then return cheapest, "unsure", real end
@@ -674,11 +755,6 @@ function ns.SawPrice(key, neutral, price, bait, next, rows)
   houses[key][house] = { price = price, t = time(), bait = bait, next = next, rows = rows }
 end
 
-local function LastSeen(key, neutral)
-  local seen = ns.MyMarket().houses[key]
-  return seen and seen[neutral and "neutral" or "faction"]
-end
-
 local function Units(n) return n < 10 and ("%.1f"):format(n) or ("%d"):format(n + 0.5) end
 
 -- the lowest price by the newest look since you listed it, as { price, from, t, bait }
@@ -689,14 +765,14 @@ local function NewestPrice(auction, neutral, mine)
       newest = { price = price, from = from, t = t, bait = bait }
     end
   end
-  -- these two are a price without a quantity, so anything that low could be bait
-  local settings = ns.db.settings
-  local low = settings.ignoreBait and (ns.NormalPrice(auction.link) or 0) * (1 - settings.limits.baitNormal / 100) or 0
+  -- these are a price without a quantity, so anything that low could be bait
+  local low = ns.db.settings.ignoreBait and FarBelow(ns.NormalPrice(auction.link) or 0, true) or 0
   local market = ns.Market(auction.key, neutral)
   if market and market.price then Saw("Blizzard", market.price, market.t, market.price < low) end
-  -- Auctionator doesn't tell random bonuses apart
-  if not neutral and auction.scan and not auction.key:find("+", 1, true) then
-    Saw("Auctionator", auction.scan, auction.scanAt, auction.scan < low)
+  -- Auctionator and TSM don't tell random bonuses apart
+  if not neutral and not AddonsOff() and not auction.key:find("+", 1, true) then
+    if auction.scan then Saw("Auctionator", auction.scan, auction.scanAt, auction.scan < low) end
+    if auction.tsm then Saw("TSM", auction.tsm, auction.tsmAt, auction.tsm < low) end
   end
   local seen = LastSeen(auction.key, neutral)
   if seen then
@@ -714,6 +790,38 @@ function ns.AddTier(tiers, unit, qty, mine)
   else tiers[#tiers + 1] = { unit = unit, qty = qty, mine = mine } end
 end
 
+local function OpenHere(key, neutral)
+  local open = {}
+  for _, a in ipairs(ns.db.auctions) do
+    local up = not a.ended and a.ends > time()
+    if up and a.key == key and (a.neutral or false) == neutral and SameHouse(a.char) then open[#open + 1] = a end
+  end
+  return open
+end
+
+-- how many units others have up for this price
+function ns.OthersAt(unit, key, neutral, rows)
+  local yours, alts, others = 0, 0, 0
+  for _, a in ipairs(OpenHere(key, neutral)) do
+    local left = a.unit == unit and ns.Remaining(a) - (a.soldSoon or 0) or 0
+    if a.char == ns.Me() then yours = yours + left else alts = alts + left end
+  end
+  for _, r in ipairs(rows) do
+    if r.unit == unit then others = others + r.qty - (r.own or r.mine and math.min(r.qty, yours) or 0) end
+  end
+  return math.max(0, others - alts)
+end
+
+-- at the same price the newest sells first. the game puts those in one row and doesn't say which came when, so we keep
+-- count: what's there when you list is older than yours, what comes on top of that is newer
+function ns.CountNewer(key, neutral, rows)
+  for _, a in ipairs(OpenHere(key, neutral)) do
+    local others = ns.OthersAt(a.unit, key, neutral, rows)
+    a.older = math.min(a.older or others, others)
+    a.newer = others > a.older and others - a.older or nil
+  end
+end
+
 local function UndercutLevel(cheaper, percent)
   local limits = ns.db.settings.limits
   if cheaper.bait then return "bait" end
@@ -723,19 +831,16 @@ local function UndercutLevel(cheaper, percent)
 end
 
 -- is somebody cheaper than this auction of yours? returns nil or { price, from, t, by = how far below yours,
--- ahead = units that sell before yours, tiers = how many of those at each price, odds, chance, level }.
+-- ahead = units that are cheaper, tiers = how many of those at each price, odds, chance, level }.
 -- level = "bait", "small" (you'll probably be fine), "real" or "huge".
--- the second result is the newest look at the price, cheaper or not
+-- the second result is the newest look at the price, cheaper or not. newer = units at your price that sell first
 function ns.Undercut(auction)
   local neutral, mine = auction.neutral or false, auction.unit
-  for _, a in ipairs(ns.db.auctions) do
-    local open = not a.ended and a.ends > time()
-    if open and a.key == auction.key and (a.neutral or false) == neutral and SameHouse(a.char) then
-      mine = math.min(mine, a.unit)
-    end
-  end
+  for _, a in ipairs(OpenHere(auction.key, neutral)) do mine = math.min(mine, a.unit) end
   local cheaper = NewestPrice(auction, neutral, mine)
-  if not cheaper or cheaper.price >= mine then return nil, cheaper end
+  if not cheaper then return nil end
+  cheaper.newer = auction.newer
+  if cheaper.price >= mine then return nil, cheaper end
   cheaper.by, cheaper.ahead = mine - cheaper.price, 0
   if cheaper.from == "auction house" then
     cheaper.tiers = {}
@@ -746,10 +851,9 @@ function ns.Undercut(auction)
       end
     end
   else
-    local market = ns.Market(auction.key, neutral)
-    cheaper.ahead = market and market.listed or 0
+    cheaper.ahead = Listed(auction.key, neutral)
   end
-  cheaper.odds = ns.SellChance(auction, cheaper.ahead)
+  cheaper.odds = ns.SellChance(auction, cheaper.ahead + (cheaper.tiers and auction.newer or 0))
   cheaper.chance = cheaper.odds and cheaper.odds.chance
   cheaper.level = UndercutLevel(cheaper, cheaper.by / mine * 100)
   return cheaper, cheaper
@@ -772,13 +876,12 @@ local MIN_SOLD = 3 -- of your own, when there's no sales data
 function ns.SellChance(a, ahead)
   local neutral, qty = a.neutral or false, ns.Remaining(a)
   local left = math.max(0, a.ends - time()) / HOUR
-  local market = ns.Market(a.key, neutral)
+  local speed = Speed(a.key, neutral)
   local odds = { ahead = ahead }
-  if market and market.perHour then
-    odds.chance = 1 - math.exp(-left * market.perHour / math.max(1, ahead + qty))
-    odds.some = 1 - math.exp(-left * market.perHour / (ahead + 1))
-    odds.perDay = Units(market.perDay)
-    odds.from = ("%d hours of sales data"):format(market.hours)
+  if speed then
+    odds.chance = 1 - math.exp(-left * speed.perHour / math.max(1, ahead + qty))
+    odds.some = 1 - math.exp(-left * speed.perHour / (ahead + 1))
+    odds.perDay, odds.from = Units(speed.perDay), speed.from
   else
     -- your own sales went at the lowest price, so they say nothing once you're undercut
     local hours, n = HoursToSell(a.key, neutral)
@@ -806,22 +909,38 @@ function ns.Beat(price)
   return math.max(1, math.floor(unit))
 end
 
--- should you cancel an undercut auction and list it again? the deposit is gone when you cancel and when it
--- runs out, so what counts is the chance that it still sells
-function ns.RelistAdvice(a, qty, cheaper)
-  local price = ns.Beat(cheaper.price)
-  local net = math.floor(price * qty * (1 - ns.Cut(a.neutral)))
-  local vendor = ns.VendorPrice(a.link) * qty
-  local maySell = cheaper.level == "small" or (cheaper.chance or 0) >= ns.db.settings.limits.maybe / 100
-  local best = "relist"
-  if cheaper.level == "bait" then
-    best = "bait"
-  elseif maySell or a.ends - time() < 2 * HOUR then
-    best = "wait"
-  elseif net - a.deposit <= vendor then
-    best = "vendor"
+-- the next one above yours, or your own price if we don't know
+local function NextPrice(a)
+  local seen = LastSeen(a.key, a.neutral)
+  for _, row in ipairs(seen and seen.rows or {}) do
+    if not row.mine and row.unit > a.unit then return row.unit end
   end
-  return { price = price, net = net, vendor = vendor, best = best }
+  return a.unit
+end
+
+-- should you cancel an auction, to list it again or vendor it? the deposit is gone when you cancel and when it runs
+-- out, only a sale brings it back, so what counts is the chance that it still sells. best is nil when it's fine
+function ns.RelistAdvice(a, qty, cheaper, odds)
+  local function Net(unit) return math.floor(unit * qty * (1 - ns.Cut(a.neutral))) end
+  local price = cheaper and ns.Beat(cheaper.price) or a.newer and ns.Beat(a.unit) or NextPrice(a)
+  local net, own, vendor = Net(price), Net(a.unit), ns.VendorPrice(a.link) * qty
+  local sale = own + a.deposit - a.refund
+  local chance = odds and odds.chance or cheaper and 0 or 1
+  local maySell = chance >= ns.db.settings.limits.maybe / 100 or a.ends - time() < 2 * HOUR
+  local forVendor = vendor > 0 and vendor >= net - a.deposit
+  local best
+  if forVendor and vendor > sale then
+    best = "vendor"
+  elseif cheaper and cheaper.level == "bait" then
+    best = "bait"
+  elseif maySell or cheaper and cheaper.level == "small" then
+    best = cheaper and "wait"
+  elseif forVendor and (cheaper or vendor >= own) then
+    best = "vendor"
+  elseif cheaper or a.newer and (ns.SellChance(a, 0).chance - chance) * sale > a.deposit - a.refund then
+    best = "relist" -- only matched? then going first again has to be worth the deposit
+  end
+  return { price = price, net = net, sale = sale, vendor = vendor, best = best }
 end
 
 -- a sale refunds the deposit, so you only lose money on listings that don't sell. with a chance p to sell
@@ -860,8 +979,8 @@ end
 -- before yours are gone. returns the best time (1 to 3), why, and { chance, lost } for each
 function ns.BestTime(key, commodity, neutral, deposits, net, units)
   neutral = neutral or false
-  local known, market = HoursToSell(key, neutral), ns.Market(key, neutral)
-  local speed = market and market.perHour and units / market.perHour
+  local known, sales = HoursToSell(key, neutral), Speed(key, neutral)
+  local speed = sales and units / sales.perHour
   local hours = math.max(0.1, speed or known or (commodity and GUESS_STACK or GUESS_OTHER))
   local share, times, best = Share(key, neutral), {}, 1
   for i, h in ipairs(ns.TIMES) do
@@ -879,10 +998,10 @@ function ns.BestTime(key, commodity, neutral, deposits, net, units)
   local why = "A guess, none sold yet."
   if best ~= cheapest then
     why = "Small deposit, saves relisting."
-  elseif speed and market.sold == 0 then
+  elseif speed and sales.sold == 0 then
     why = "None sold lately."
   elseif speed then
-    why = ("About %s sell per day."):format(Units(market.perDay))
+    why = ("About %s sell per day."):format(Units(sales.perDay))
     if speed > 24 and units > 1 then why = why .. " Consider listing fewer." end
   elseif known then
     why = known < 1.5 and "Yours sell in about an hour." or ("Yours sell in about %d hours."):format(known + 0.5)
@@ -917,8 +1036,7 @@ local function Likely(item)
   if item.advice ~= "Vendor it!" and (worth.afterCut or 0) > worth.vendor then
     local net, deposit, odds = Listing(item.key, ns.Stackable(item.link), false, worth.now, qty, worth.vendor)
     local likely = odds.chance * net + (1 - odds.chance) * (vendor - deposit)
-    local market = ns.Market(item.key, false)
-    local known = market and market.perHour or HoursToSell(item.key, false)
+    local known = Speed(item.key, false) or HoursToSell(item.key, false)
     if likely > vendor then return likely, known and odds.chance end
   end
   return vendor > 0 and vendor or nil
@@ -993,5 +1111,7 @@ function ns.MarketLines(key)
       lines[#lines + 1] = { name, price .. ", " .. sales }
     end
   end
+  local perDay = #lines == 0 and TSM("DBRegionSoldPerDay", key)
+  if perDay then lines[1] = { "Your region's average (TSM)", Units(perDay) .. " sold per day" } end
   return lines
 end

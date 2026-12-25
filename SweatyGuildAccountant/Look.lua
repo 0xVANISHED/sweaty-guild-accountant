@@ -269,6 +269,14 @@ function Look.Line(parent)
   return line
 end
 
+-- a short upright line between two buttons. DaylightUI's own line is too faint to see at this size
+function Look.Divider(parent)
+  local line = parent:CreateTexture(nil, "ARTWORK")
+  if D then line:SetColorTexture(1, 1, 1, 0.3) else line:SetColorTexture(1, 0.82, 0, 0.5) end
+  line:SetSize(1, 18)
+  return line
+end
+
 -- a large box of text to copy
 function Look.TextBox(parent, width)
   local edit

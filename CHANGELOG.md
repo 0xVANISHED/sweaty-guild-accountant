@@ -1,36 +1,31 @@
-# v1.0.1
+# v1.0.2
 
-a selling page that says what to do with each item, a ledger for every guild, and backups.
+use the price addons you already have.
+
+## already using it?
+
+- your ledger and settings carry over
+- matching the lowest price is the new default, but your undercut and bait settings stay what they were. want the new ones? **reset to defaults** in the settings, under selling. that resets everything under selling
+- **my bags** is called **my stuff** now, at the end of the row on **selling**
+- auctionator isn't required anymore. keep it if you like it
+
+## prices
+
+- works with auctionator, tsm, a blizzard api key, or any mix of them
+- have more than one? it picks the most relevant price out of all of them, for every item. hover an item to see where its price is from
+- want auctionator or tsm to always go first, or neither? it's in the settings, under selling
+- tsm also tells you the usual price from day one, and how many sell per day in your region
 
 ## selling
 
-- "to sell" is called selling now
-- **advice** on every item: auction it, vendor it!, or vendor...? when it's close. the guild bank has it too
-- **vendor it** button on every row
-- time left and sell chance are under listed. status just says where the item is
-- **donate** button in my bags: give your own stuff to the guild, with you as the donor
-- undercuts take off 1g an item at most. change it in the settings
+- **auction it** and **vendor it** are on every row, no need to click the item first
+- **my stuff** works just like **to sell**: same columns, tick box and buttons. sell your own things from there, at the auction house or a vendor. it stays out of the guild's books
+- **cancel and vendor it**: the advice on something you listed, when a sale likely won't bring more than a vendor. after you cancel, **to sell** has the button to vendor it
+- matches the lowest price instead of going 3% below it. at the same price the newest auction sells first, so undercutting only costs you
+- **matched**: somebody listed at your price after you. it says how many sell before yours, and counts them in the sell chance
+- catches more bait: up to 5 cheap ones from 30% below the normal price, was 50%
 
-## guild bank
+## profit
 
-- the bank tabs are on the side of the window now. the one you pick counts for sort bank too
-
-## more than one guild
-
-- every guild has its own ledger, logs, reports, protected tabs and sort settings. a main and an alt in the same guild share them
-- leave a guild and its books stay. it got a new name? they move along
-- prices follow the auction house of the character you're on
-
-## backups
-
-- new data page in the settings, with every guild you have books for. protected bank tabs are there too
-- back up a guild's books and restore them. changed your mind? undo works for two weeks
-- somebody else takes over the books? send them the backup
-- with the windows helper from github, backups land in your documents by themselves
-
-## settings
-
-- pick where the window opens by itself: guild bank, your bank, auction house, vendors. and on which page
-- everything about selling is in one section
-
-updating from 1.0.0: your ledger and settings carry over. spreadsheets and reports now go in a folder for each guild.
+- **profit** on every item, once something lost a deposit: what's left after the cut and all the deposits it lost
+- lost deposits come out of the guild's profit, like before. want to pay for them yourself? that's in the settings now, under data. it's off until you turn it on

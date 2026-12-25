@@ -7,8 +7,10 @@ Sells guild bank items on the auction house, keeps the books, pays the guild bac
 - knows what raiders need, and never offers to sell it
 - lists it, or sells it to a vendor, whichever pays more. junk and what vendors sell anyway goes straight to a vendor
 - says how much less a vendor pays than the auction house, for everything in the bank
+- matches the lowest price, because at the same price the newest auction sells first. undercutting is a setting
 - highlights undercut auctions, with a button to cancel and relist
 - skips bait prices
+- uses the price addons you already have, and picks the most relevant price
 - books sales, cuts, deposits and lost deposits from your mail
 - sells your own items too, and keeps them out of the guild's numbers
 - shows what you owe the guild, and pays it
@@ -32,10 +34,17 @@ Protected bank tabs are never touched. Pick them in the settings, under Data. A 
 
 **Prerequisites**
 
-- Auctionator. Scan once so there are prices
 - a guild with a bank, and permission to withdraw
 - optional: DaylightUI, for its look
 - optional: WaylaidCost, to rank waylaid crates and writs by what they cost to fill
+
+**Where prices come from**
+
+Have one of these? It uses it. Have more? It picks the most relevant price out of all of them, for every item.
+
+- Auctionator: prices from your own scans. Scan once so there are some
+- TSM (TradeSkillMaster) with its desktop app: prices without scanning
+- a Blizzard API key: prices from Blizzard, every hour. Needs Windows and the version from GitHub
 
 **Commands**
 

@@ -568,7 +568,8 @@ end
 -- the guild's books go back to how they were. everything else stays, and db.undo has what they were until now
 function ns.PutBack(backup)
   local db, guildKey, rows, at = ns.db, backup.guild, {}, 1
-  if db.guilds[guildKey] then db.undo[guildKey] = { t = time(), text = ns.BackupText(guildKey) } end
+  local was = db.guilds[guildKey]
+  if was then db.undo[guildKey] = { t = time(), text = ns.BackupText(guildKey) } end
   local now, count, todo = CountRows(db.journal), CountRows(backup.journal), CountRows(backup.journal)
   local left = {} -- units of an auction still up now
   local function Next() -- row of the backup
@@ -590,7 +591,7 @@ function ns.PutBack(backup)
   end
   while backup.journal[at] do Next() end
   for _, name in ipairs({ "hold", "relist" }) do
-    for id, on in pairs(db.guilds[guildKey] and db.guilds[guildKey][name] or {}) do
+    for id, on in pairs(was and was[name] or {}) do
       if id:find("^mine:") then backup.books[name][id] = on end
     end
   end
@@ -603,6 +604,7 @@ function ns.PutBack(backup)
     if a.guild ~= guildKey and not again[a.char .. a.id] then auctions[#auctions + 1] = a end
   end
   local theirs = ns.BackupFrom(backup)
+  if theirs then backup.books.coverDeposits = was and was.coverDeposits end -- that's up to who does the books
   for _, a in ipairs(backup.auctions) do
     -- what isn't up any more goes back in hand. that mail is booked already, or goes to somebody else
     local gone = ns.Remaining(a) - (theirs and 0 or left[a.char .. a.id] or ns.Remaining(a))

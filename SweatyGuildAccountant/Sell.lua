@@ -43,7 +43,7 @@ local function Suggest(sale)
   if beat then
     sale.unit = sale.mine and sale.lowest or ns.Beat(beat)
   elseif worth.usual or worth.now then
-    sale.unit, sale.from = worth.usual or worth.now, worth.usual and "usual price" or "last scan"
+    sale.unit, sale.from = worth.usual or worth.now, worth.usual and "usual price" or "last price"
   end
 end
 
@@ -77,7 +77,8 @@ local function VendorPaysMore(sale)
 end
 
 -- the same by the last look at the auction house, or nil if that was over half an hour ago
-local vendorPaysMore = {} -- [key] = { yes, t }
+local vendorPaysMore = {} -- [key] = { yes, t }. also a yes for what you cancel to vendor it
+function ns.NoteVendor(key, yes) vendorPaysMore[key] = { yes = yes, t = GetTime() } end
 function ns.VendorPaysMore(key)
   local v = vendorPaysMore[key]
   if v and v.t > GetTime() - 1800 then return v.yes end
@@ -90,7 +91,7 @@ local Next
 local function Judge(sale)
   if sale.edited or sale.state ~= "ready" or sale.unit <= 0 then return end
   local yes = VendorPaysMore(sale)
-  vendorPaysMore[sale.key] = { yes = yes, t = GetTime() }
+  ns.NoteVendor(sale.key, yes)
   if yes and ns.run and sale.queued then
     ns.run.done[sale.id] = true
     ns.run.vendor = ns.run.vendor + 1
@@ -151,7 +152,9 @@ ns.On("COMMODITY_SEARCH_RESULTS_UPDATED", function(itemID)
   local rows = {}
   for i = 1, C_AuctionHouse.GetNumCommoditySearchResults(itemID) or 0 do
     local r = C_AuctionHouse.GetCommoditySearchResultInfo(itemID, i)
-    if r then rows[#rows + 1] = { unit = r.unitPrice, qty = r.quantity, mine = r.containsOwnerItem } end
+    if r then
+      rows[#rows + 1] = { unit = r.unitPrice, qty = r.quantity, mine = r.containsOwnerItem, own = r.numOwnerItems }
+    end
   end
   ns.NoteListings(tostring(itemID), rows)
   local sale = ns.sale
@@ -191,8 +194,9 @@ local function OpenSale(id, location)
   ns.sale = sale
   -- start from the price we already have, and check it in the background
   FindHouse(sale)
-  sale.stored, sale.source = ns.StoredPrice(link, sale.neutral)
-  if sale.stored then
+  local price, age, from = ns.PriceNow(link, sale.neutral)
+  if price then
+    sale.stored, sale.source = price, ns.PriceFrom(from, age)
     sale.state = "ready"
     Suggest(sale)
     SuggestTime(sale)
@@ -212,6 +216,13 @@ function ns.StartSale(id)
     run.done[id] = nil
   end
   OpenSale(id, location)
+end
+
+-- something of your own, straight from your bags
+function ns.AuctionMine(row)
+  if not Locate(row.key) then ns.Print("You can't list that right now.") return end
+  ns.AddMine(row)
+  ns.StartSale(ns.MineID(row.key))
 end
 
 -- what "Sell all queued" would list
@@ -442,7 +453,7 @@ function ns.Untrack(row)
 end
 
 -- the list on the Selling page, in the order things need you. rows have
---   stage, text, key, link, name, qty, unit, total, fees
+--   stage, text, key, link, name, qty, unit, total, fees = the deposits these units lost
 --   id = see ns.Mine, and mine = true if it's yours, on the ones you can still do something with
 --   donors = { { name (nil if unknown), qty } }, biggest first
 --   strike = journal rows for ns.Strike, one for each batch in the row
@@ -450,7 +461,9 @@ end
 --   auction (its ID), canCancel, left, ends, cheaper, advice, look and odds once it's listed
 local STAGES = { "unsure", "hand", "ended", "listed", "soon", "booked", "paid" }
 
-local function AddLot(row, lot, qty, guildKey)
+-- lost = see ns.LostDeposits
+local function AddLot(row, lot, qty, guildKey, lost)
+  row.fees = row.fees + ns.Share(lost[lot], qty, lot.hand + lot.listed)
   table.insert(row.strike, ns.LotRow(guildKey, lot))
   for _, d in ipairs(row.donors) do
     if d.name == lot.donor then d.qty = d.qty + qty return end
@@ -467,13 +480,16 @@ local function InYourBank(link) return C_Item.GetItemCount(link, true) > C_Item.
 local function HandText(row)
   local away = row.inBags == 0 and (InYourBank(row.link) and "in your bank" or "check mail")
   if row.hold then return ("On hold (%s)"):format(away or "tick to sell") end
-  if ns.Relisting(row.id) then return away and "2 of 3, Get from mail" or "3 of 3, Ready to post" end
+  if ns.Relisting(row.id) then
+    if away then return "2 of 3, Get from mail" end
+    return ns.VendorPaysMore(row.key) and "3 of 3, Vendor it" or "3 of 3, Ready to post"
+  end
   if away then return ("Not in bags (%s)"):format(away) end
   if row.inBags == row.qty then return "In your bags" end
   return ("%d of %d in your bags"):format(row.inBags, row.qty)
 end
 
-local function AddInHand(rows, guild, guildKey)
+local function AddInHand(rows, guild, guildKey, lost)
   local done, bags = {}, ns.BagCounts()
   for _, first in ipairs(guild.lots) do
     local key = first.key
@@ -485,8 +501,8 @@ local function AddInHand(rows, guild, guildKey)
       for _, lot in ipairs(ns.LotsInHand(key)) do
         local n = math.min(left, lot.hand)
         if n > 0 then
-          row.fees, left = row.fees + lot.fees, left - n
-          AddLot(row, lot, n, guildKey)
+          left = left - n
+          AddLot(row, lot, n, guildKey, lost)
         end
       end
     end
@@ -495,7 +511,7 @@ local function AddInHand(rows, guild, guildKey)
     local qty = ns.InHand(mine.id)
     if qty > 0 then
       rows[#rows + 1] = { stage = "hand", id = mine.id, key = mine.key, link = mine.link, name = mine.name, qty = qty,
-        mine = true }
+        fees = ns.Share(mine.fees or 0, qty, mine.qty), mine = true }
     end
   end
   for _, row in ipairs(rows) do
@@ -506,16 +522,16 @@ local function AddInHand(rows, guild, guildKey)
 end
 
 local RANK = { huge = 0, real = 1, bait = 2, small = 3 }
-local function Rank(row) return row.cheaper and RANK[row.cheaper.level] or 3 end
+local function Rank(row) return row.cheaper and RANK[row.cheaper.level] or row.advice and 1 or 3 end
 
-local function AddAuctions(stages, lots, guildKey)
+local function AddAuctions(stages, lots, guildKey, lost)
   local function AfterCut(a, qty) return math.floor(a.unit * qty * (1 - ns.Cut(a.neutral))) end
   local function Add(a, id, qty)
-    local stage, text, cheaper, look, advice = ns.AuctionStage(a)
+    local stage, text, cheaper, look = ns.AuctionStage(a)
     local row = { stage = stage, text = text, id = id, key = a.key, link = a.link, name = a.name, qty = qty,
       unit = a.unit, total = AfterCut(a, qty), auction = a.id, canCancel = stage == "listed" and a.char == ns.Me(),
-      left = ns.TimeLeft(a), ends = a.ends, cheaper = cheaper, advice = advice, look = look }
-    if cheaper then row.odds = cheaper.odds elseif stage == "listed" then row.odds = ns.SellChance(a, 0) end
+      left = ns.TimeLeft(a), ends = a.ends, cheaper = cheaper, look = look }
+    if stage == "listed" then row.odds, row.advice = ns.ListedAdvice(a, cheaper) end
     -- the ones that need you go first
     local rows = stages[stage]
     local at = #rows + 1
@@ -532,19 +548,22 @@ local function AddAuctions(stages, lots, guildKey)
     local qty = 0
     for _, part in ipairs(a.parts) do qty = qty + part.left end
     if a.guild == guildKey and qty > 0 then
-      local row, first = Add(a, a.key, qty), lots[a.parts[1].lot]
-      row.fees, row.donors, row.strike = first and first.fees, {}, {}
+      local row = Add(a, a.key, qty)
+      row.fees, row.donors, row.strike = 0, {}, {}
       for _, part in ipairs(a.parts) do
-        if part.left > 0 then AddLot(row, lots[part.lot], part.left, guildKey) end
+        if part.left > 0 then AddLot(row, lots[part.lot], part.left, guildKey, lost) end
       end
     end
-    local mine = ns.MineLeft(a)
-    if mine > 0 then Add(a, ns.MineID(a.key), mine).mine = true end
+    local yours, mine = ns.MineLeft(a), ns.Mine(ns.MineID(a.key))
+    if yours > 0 then
+      local row = Add(a, mine.id, yours)
+      row.fees, row.mine = ns.Share(mine.fees or 0, yours, mine.qty), true
+    end
   end
 end
 
 -- what you paid in covers the oldest sales first. paid sales stay for a week
-local function AddSold(stages, lots, guildKey)
+local function AddSold(stages, guildKey, lost)
   local paid, sum = ns.Totals("guild", guildKey).paid, 0
   local function Row(stage, text, r)
     local row = { stage = stage, text = text, key = r.key, link = ns.RowLink(r), name = r.name, qty = r.qty,
@@ -560,8 +579,7 @@ local function AddSold(stages, lots, guildKey)
       if (r.type == "Sale" or r.type == "Vendored") and (not covered or r.t > time() - 7 * 86400) then
         local what = r.type == "Sale" and "Sold" or "Vendored"
         local row = Row(covered and "paid" or "booked", what .. (covered and " (guild paid)" or " (owed to guild)"), r)
-        local lot = lots[r.lot]
-        row.fees, row.donors, row.strike = lot and lot.fees, { { name = r.donor, qty = r.qty } }, { r }
+        row.fees, row.donors, row.strike = lost[r], { { name = r.donor, qty = r.qty } }, { r }
       end
     end
   end
@@ -577,12 +595,12 @@ end
 function ns.SellList()
   local guild, guildKey = ns.Guild()
   if not guild then return {} end
-  local lots, stages = {}, {}
+  local lots, stages, lost = {}, {}, ns.LostDeposits(guildKey)
   for _, lot in ipairs(guild.lots) do lots[lot.id] = lot end
   for _, stage in ipairs(STAGES) do stages[stage] = {} end
-  AddInHand(stages.hand, guild, guildKey)
-  AddAuctions(stages, lots, guildKey)
-  AddSold(stages, lots, guildKey)
+  AddInHand(stages.hand, guild, guildKey, lost)
+  AddAuctions(stages, lots, guildKey, lost)
+  AddSold(stages, guildKey, lost)
 
   local list = {}
   for _, stage in ipairs(STAGES) do

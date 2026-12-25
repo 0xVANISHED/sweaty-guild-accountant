@@ -61,13 +61,14 @@ end
 --     is left out on a small screen
 --   sort = the column it starts out sorted by. without one, items stay in the order they come in
 --   tooltip(item) writes a row's tooltip, style(row, item) does what isn't text
---   setup(row) adds things to a new row. what goes at the end sits on row.tail, and tail is how wide that is
+--   setup(row) adds things to a new row. what goes at the end sits on row.tail, and tail is how wide that is.
+--     list.tail changes it
 --   hides = a column with nothing in it isn't there
 -- with list.id(item), a click picks a row: list.picked is its ID, list.item its item
 local PICTURE = 35
 local function List(parent, spec)
   local columns = spec.columns
-  local list = { rows = {}, sort = spec.sort, descending = true }
+  local list = { rows = {}, sort = spec.sort, descending = true, tail = spec.tail }
   local headers, widths = {}, {}
   local room = 0 -- how wide it was last time
 
@@ -181,7 +182,7 @@ local function List(parent, spec)
   -- line up the titles and the first n rows, and return how wide that is. opened = you just opened the page, so columns
   -- can get smaller too
   local function FitColumns(n, opened)
-    local total, shown = PAD + PICTURE + (spec.tail or 0) + PAD, {}
+    local total, shown = PAD + PICTURE + (list.tail or 0) + PAD, {}
     for i, col in ipairs(columns) do
       shown[i] = not (col.spare and SmallScreen()) and not (spec.hides and Blank(i, n))
       headers[i]:SetShown(shown[i])
@@ -245,9 +246,10 @@ local function List(parent, spec)
 end
 
 -- the top of a page: a title, some facts below it, and buttons to filter the list by.
--- filters = { { name, test(item), hides, about, empty }, ... }. hides = it's only there when it finds something,
--- about = its tooltip, empty = what the list says when it finds nothing. returns Say(title, facts), and Filter(items),
--- which gives the ones that pass, and the filter. filters.on = the one you're on, filters.stay = also when it's empty
+-- filters = { { name, test(item), hides, apart, about, empty }, ... }. hides = it's only there when it finds something,
+-- apart = a line before it, about = its tooltip, empty = what the list says when it finds nothing. returns
+-- Say(title, facts), and Filter(items), which gives the ones that pass, and the filter. filters.on = the one you're on,
+-- filters.stay = also when it's empty
 local FILTERS, TOP = -48, 82
 local function Any() return true end
 local function Top(page, filters)
@@ -266,6 +268,7 @@ local function Top(page, filters)
       b:SetMotionScriptsWhileDisabled(true)
       Hint(b, filter.name, filter.about)
     end
+    if filter.apart then Look.Divider(page):SetPoint("CENTER", b, "LEFT", -12, 0) end
     buttons[filter] = b
   end
 
@@ -287,6 +290,7 @@ local function Top(page, filters)
       if b:IsShown() then
         Look.Fit(b, filter.name .. " " .. n)
         Look.Pick(b, filter == on)
+        if filter.apart then x = x + 18 end
         b:SetPoint("TOPLEFT", x, FILTERS)
         x = x + b:GetWidth() + 6
       end
@@ -305,30 +309,25 @@ local function RowButton(row, text, width, title, about, onClick)
   return b
 end
 
--- buttons under a list for the row you clicked. actions = { { label, title, about, shows(item), ready(item),
--- onClick(item), danger = red }, ... }. %s in a label is the item's name. returns Show(item). nil shows only the first,
--- false none
+-- buttons under a list for the row you clicked. actions = { { label, title, about, shows(item), onClick(item),
+-- danger = red }, ... }. returns Show(item), without one it shows none
 local function Actions(page, actions)
   local picked
   local buttons = {}
   for i, action in ipairs(actions) do
-    local b = Button(page, "", 80, function() action.onClick(picked) end)
-    b:SetMotionScriptsWhileDisabled(true)
+    local b = Button(page, action.label, 80, function() action.onClick(picked) end)
     Hint(b, action.title, action.about)
     if action.danger then Look.Danger(b) end
     buttons[i] = b
   end
   return function(item)
     picked = item
-    local name = item and ns.ItemName(item.link) or ""
-    if #name > 30 then name = name:sub(1, 28) .. "..." end
     local x = 0
     for i, action in ipairs(actions) do
       local b = buttons[i]
-      if item then b:SetShown(action.shows(item) or false) else b:SetShown(item == nil and i == 1) end
+      b:SetShown(item and action.shows(item) or false)
       if b:IsShown() then
-        Look.Fit(b, (action.label:format(name):gsub(" $", "")))
-        Enable(b, item and (not action.ready or action.ready(item)))
+        Look.Fit(b, action.label)
         Foot(b, page, "LEFT", x)
         x = x + b:GetWidth() + 6
       end
@@ -356,9 +355,18 @@ local function AfterCut(item)
   return Money(item, item.total) .. (cut > 0 and Colored(nil, " (-" .. Dim(cut) .. ")") or "")
 end
 
+-- coins in one color
+local function Tinted(color, text) return Colored(color, (text:gsub("|cff%x%x%x%x%x%x(%d+)|r", "%1"))) end
+
+local function ProfitText(item)
+  if not item.profit then return "" end
+  local coins = ns.Coins(item.profit)
+  return item.profit < 0 and Tinted("ffff6666", coins) or coins
+end
+
 -- the first name, and how many more there are
 local function DonorText(item)
-  if item.mine then return Colored("ff33ccff", "Mine") end
+  if item.mine or item.stage == "bag" and not item.guilds then return Colored("ff33ccff", "Mine") end
   if not item.donors then return "" end
   local name, more = ns.ShortName(item.donors[1].name), #item.donors - 1
   if not name then return Colored(nil, "Unknown") end
@@ -375,7 +383,7 @@ local DONOR = { title = "Donor", most = 120, text = DonorText, sortBy = DonorOrd
 
 local ADVICE_COLOR = {
   ["Auction it"] = "ff66ff66", Reserve = "ff33ccff", ["Vendor it!"] = "ffffcc66", ["Vendor...?"] = "ffffff66",
-  Wait = "ffff9966", Keep = "ff33ccff", Relist = "ff66ff66",
+  Wait = "ffff9966", Keep = "ff33ccff", Relist = "ff66ff66", ["Cancel and vendor it"] = "ffffcc66",
 }
 
 -- all of it at a vendor, and how much less that is than at the auction house
@@ -396,7 +404,7 @@ local VENDOR = { title = "Vendor", most = 190, align = "RIGHT", text = VendorTex
     Say(Colored(ADVICE_COLOR["Vendor...?"], ("Up to %d%% less: Vendor...?"):format(ns.db.settings.limits.vendor)))
     Say(Colored(ADVICE_COLOR["Vendor it!"], "The same or more: Vendor it!"))
   end }
-local ADVICE = { title = "Advice", most = 70, sortBy = function(i) return i.advice or "" end,
+local ADVICE = { title = "Advice", most = 130, sortBy = function(i) return i.advice or "" end,
   text = function(i) return i.advice and Colored(not i.gray and ADVICE_COLOR[i.advice], i.advice) or "" end }
 
 -- what an item is worth, and what to do with it. inBank = how many of it the bank has
@@ -433,8 +441,14 @@ local ADVICE_WHY = {
   ["Vendor...?"] = "It pays nearly as much, right away.",
   Wait = "The price is low right now.",
   Keep = "Only to look at: protected, reserved or locked.",
-  ["No price"] = "Run an Auctionator scan.",
+  ["Cancel and vendor it"] = "A sale likely won't bring more.",
 }
+-- what to do about "No price"
+local function NoPriceWhy()
+  if ns.db.settings.prices == "none" then return "Prices from other addons are off in the settings." end
+  if ns.HasAuctionator() then return "Run an Auctionator scan." end
+  return ns.HasTSM() and "TSM has none either." or "Auctionator or TSM can tell you."
+end
 
 -- inBank = we go by the log, so it's not certain
 local function DonorLines(donors, inBank)
@@ -459,16 +473,18 @@ local function ItemTooltip(item)
   GameTooltip:AddLine(" ")
   if item.score then GameTooltip:AddLine(("Use for the guild: %d of 5"):format(item.score), 1, 0.82, 0) end
   if item.why then Say(item.why) end
-  Fact(w.now and "Price now, each (" .. ns.Age(w.age) .. ")" or "Price now, each", Price(w.now))
-  Fact("Usual price, each", w.usual and Price(w.usual) or ("%d of 3 days recorded"):format(w.days))
+  Fact(w.now and ("Price now, each (%s)"):format(w.from) or "Price now, each", Price(w.now))
+  Fact(w.usualFrom and ("Usual price, each (%s)"):format(w.usualFrom) or "Usual price, each",
+    w.usual and Price(w.usual) or ("%d of 3 days recorded"):format(w.days))
   Fact("Vendor pays, each", Price(w.vendor))
   if w.afterCut then Fact("All of it, after the 5% cut", Price(w.afterCut * item.qty)) end
   if item.chance then Fact("Chance to sell", ("%d%%"):format(item.chance * 100)) end
   for _, line in ipairs(ns.MarketLines(item.key)) do Fact(line[1], line[2]) end
   local neutral = ns.BetterAtNeutral(item.key, item.qty, w.vendor)
   if neutral then Say(neutral, 0.4, 1, 0.4) end
-  if ADVICE_WHY[item.advice] and not item.cheaper then
-    Say(item.advice .. (item.advice:find("[?!]") and " " or ": ") .. ADVICE_WHY[item.advice])
+  local why = item.advice == "No price" and NoPriceWhy() or ADVICE_WHY[item.advice]
+  if why and not (item.cheaper and item.advice == "Wait") then
+    Say(item.advice .. (item.advice:find("[?!]") and " " or ": ") .. why)
   end
 end
 
@@ -893,7 +909,7 @@ local function ChanceFacts(item)
   Fact(item.qty > 1 and "Chance all of it sells in time" or "Chance it sells in time", ChanceText(odds))
   if item.qty > 1 and odds.some then Fact("Chance at least one sells", ("%d%%"):format(odds.some * 100 + 0.5)) end
   if odds.perDay then Fact("Sold per day, by everyone", odds.perDay) end
-  if odds.ahead > 0 then Fact("Cheaper ones that sell first", odds.ahead) end
+  if odds.ahead > 0 then Fact("Others that sell first", odds.ahead) end
   Fact("Based on", odds.from)
 end
 
@@ -906,6 +922,7 @@ local function SellTooltip(item)
   end
   ItemTooltip(item)
   if (item.fees or 0) > 0 then Fact("Deposits lost so far", ns.Coins(item.fees)) end
+  if (item.fees or 0) > 0 and item.profit then Fact("Profit after those", ProfitText(item)) end
   if item.unit and not Unlisted(item) then Fact("Your price, each", Price(item.unit)) end
   if item.stage == "listed" then ChanceFacts(item) end
   if item.cheaper then
@@ -919,6 +936,9 @@ local function SellTooltip(item)
     if #tiers > 5 then
       Say(("and %d more %s below yours"):format(#tiers - 5, #tiers == 6 and "price" or "prices"), 0.6, 0.6, 0.6)
     end
+  end
+  if item.look and item.look.newer then
+    Say(("%d at your price were listed after yours, so they sell first."):format(item.look.newer))
   end
   if item.mine then Say("Yours, so it's not in the guild's books.") end
   if item.guilds then Say("You took this many out of the guild bank. Are these those?") end
@@ -936,25 +956,34 @@ local function StageText(item)
   if item.stage == "hand" and ns.sale and ns.sale.id == item.id then return Colored("ffffd100", "Listing now") end
   local color = STAGE_COLOR[(item.hold or item.guilds) and "ended" or item.stage]
   if not item.cheaper then return Colored(color, item.text) end
-  color = UNDERCUT[item.cheaper.level][2]
-  return Colored(color, (item.text:gsub("|cff%x%x%x%x%x%x(%d+)|r", "%1")))
+  return Tinted(UNDERCUT[item.cheaper.level][2], item.text)
 end
 
+-- how wide "Cancel (Open AH)" is, and the ones next to each other
+local CANCEL, BUTTON = 118, 78
+
 local SELL_FILTERS = {
-  { name = "To sell", test = function(i) return i.stage == "hand" end,
-    empty = "Nothing to sell. Take something out of the guild bank, or add your own from My bags." },
+  { name = "To sell", test = function(i) return i.stage == "hand" end, tail = 2 * BUTTON + 6,
+    empty = "Nothing to sell. Take something out of the guild bank, or sell your own from My stuff." },
   { name = "Whose is it?", test = function(i) return i.stage == "unsure" end, hides = true },
   { name = "Check your mail", test = function(i) return i.stage == "ended" end, hides = true },
   { name = "Listed", test = function(i) return i.stage == "listed" end },
   { name = "Undercut", test = function(i) return i.cheaper ~= nil end },
   { name = "Sold", test = function(i) return SOLD[i.stage] end },
-  { name = "My bags", test = function(i) return i.stage == "bag" end,
-    about = "Add your own things to sell. The money is yours." },
+  { name = "My stuff", test = function(i) return i.stage == "bag" or i.stage == "hand" and i.mine and i.inBags > 0 end,
+    apart = true, tail = 3 * BUTTON + 12, about = "Your own things. The money is yours." },
 }
 
 local SELL_COLUMNS = {
-  { title = "", most = 26, text = function(i) return i.stage == "hand" and " " or "" end }, -- room for the tick box
+  { title = "", most = 26, text = function(i) return Unlisted(i) and " " or "" end }, -- room for the tick box
   ITEM, QTY, AFTER_CUT, VENDOR,
+  { title = "Profit", most = 100, align = "RIGHT", text = ProfitText, spare = true,
+    sortBy = function(i) return i.profit or -math.huge end,
+    about = function()
+      GameTooltip:AddLine("Profit")
+      Say("After the cut and the deposits it already lost.")
+      Say("Advice doesn't count those: they're gone, also at a vendor.")
+    end },
   { title = "Time left", most = 60, align = "RIGHT",
     text = function(i) return i.stage == "listed" and i.left or "" end,
     sortBy = function(i) return i.stage == "listed" and i.ends or 0 end },
@@ -984,10 +1013,22 @@ local function SellFacts(rows)
   return listed > 0 and listed .. " listed" or "Nothing listed", facts
 end
 
-local function AddMine(item)
-  if not item.guilds then ns.AddMine(item) return end
-  ns.Ask(("You took %s out of the guild bank.\nIs what's in your bags your own?"):format(ns.Label(item.link)),
-    function() ns.AddMine(item) end)
+-- as long as nothing lost a deposit, it's what After cut says
+local function AddProfit(items)
+  local lost = false
+  for _, item in ipairs(items) do lost = lost or item.total ~= nil and (item.fees or 0) > 0 end
+  for _, item in ipairs(items) do item.profit = lost and item.total and item.total - (item.fees or 0) or nil end
+end
+
+-- what you took out of the guild bank may not be yours
+local function IfYours(item, onYes)
+  if not item.guilds then onYes() return end
+  ns.Ask(("You took %s out of the guild bank.\nIs what's in your bags your own?"):format(ns.Label(item.link)), onYes)
+end
+
+local function Auction(item)
+  if item.stage == "hand" then ns.StartSale(item.id) return end
+  IfYours(item, function() ns.AuctionMine(item) end)
 end
 
 local function AskDonate(item)
@@ -995,21 +1036,15 @@ local function AskDonate(item)
 end
 
 local function IsUnsure(item) return item.stage == "unsure" end
-local function CanSell(item) return item.stage == "hand" and item.inBags > 0 and not item.hold end
+local function CanSell(item)
+  return item.stage == "bag" or item.stage == "hand" and item.inBags > 0 and not item.hold
+end
 
 local SELL_ACTIONS = {
-  { label = "Sell %s", title = "List it on the auction house",
-    about = "You see the price first. Needs the auction house open.",
-    shows = function(item) return item.stage == "hand" end,
-    ready = function(item) return CanSell(item) and ns.AtAuctionHouse() end,
-    onClick = function(item) ns.StartSale(item.id) end },
   { label = "Untrack", title = "Take it off this list", about = "The guild ledger still shows you took it.",
     shows = function(item) return item.stage == "hand" and not item.mine end, onClick = ns.Untrack },
   { label = "Untrack", title = "Take it off this list", about = "If it's listed, the auction stays up.",
     shows = function(item) return item.mine end, onClick = ns.Untrack },
-  { label = "Add %s", title = "Sell it here, as yours",
-    about = "Same price help. It stays out of the guild's books.",
-    shows = function(item) return item.stage == "bag" end, onClick = AddMine },
   { label = "It's the guild's", title = "This was the guild's", about = "Goes in the guild ledger.",
     shows = IsUnsure, onClick = function(item) ns.SettleOwner(item, true) end },
   { label = "It's mine", title = "This was my own", about = "Goes in your own ledger.",
@@ -1034,36 +1069,47 @@ local function SellRows()
   return rows
 end
 
-local CANCEL = 118 -- how wide "Cancel (Open AH)" is
 local function BuildSell(page)
   local SayTop, Filter = Top(page, SELL_FILTERS)
   local area = CreateFrame("Frame", nil, page)
   area:SetPoint("TOPLEFT", 0, -TOP)
   local _, RefreshPanel = BuildSalePanel(page)
 
-  local list = List(area, { columns = SELL_COLUMNS, hides = true, tooltip = SellTooltip, tail = CANCEL,
+  local list = List(area, { columns = SELL_COLUMNS, hides = true, tooltip = SellTooltip,
     setup = function(row)
       row.queued = Look.Check(row, function(on)
-        ns.SetHold(row.item.id, not on)
-        if not on then ns.DropSale(row.item.id) end
+        local item = row.item
+        if item.stage == "bag" then
+          IfYours(item, function() ns.AddMine(item) end)
+          ns.Refresh() -- no tick until you say yes
+          return
+        end
+        ns.SetHold(item.id, not on)
+        if not on then ns.DropSale(item.id) end
       end)
       row.queued:SetPoint("LEFT", PAD, 0)
-      Hint(row.queued, "Ready to sell", "Untick to put it on hold.")
+      Hint(row.queued, "Ready to sell", "Sell all queued lists what's ticked.")
       row.cancel = RowButton(row, "", CANCEL, "Cancel the auction",
-        "It goes back on your To sell list, for a new price. You lose the deposit.", ns.CancelAuction)
-      row.vendor = RowButton(row, "Vendor it", CANCEL, "Sell all of it to a vendor",
+        "It goes back on your To sell list. You lose the deposit.", ns.CancelAuction)
+      row.auction = RowButton(row, "Auction it", BUTTON, "List it on the auction house",
+        "You see the price first. Needs the auction house open.", Auction)
+      row.vendor = RowButton(row, "Vendor it", BUTTON, "Sell all of it to a vendor",
         "Needs a vendor open. Buy it back to undo.", ns.VendorThis)
-      row.donate = RowButton(row, "Donate", CANCEL, "Give it to the guild",
+      row.vendor:SetPoint("LEFT", row.auction, "RIGHT", 6, 0)
+      row.donate = RowButton(row, "Donate", BUTTON, "Give it to the guild",
         "Goes in the guild ledger and on To sell, with you as the donor.", AskDonate)
+      row.donate:SetPoint("LEFT", row.vendor, "RIGHT", 6, 0)
     end,
     style = function(row, item)
       row:SetAlpha(item.stage == "paid" and 0.6 or 1)
-      row.queued:SetShown(item.stage == "hand")
-      row.queued:SetChecked(not item.hold)
+      row.queued:SetShown(Unlisted(item))
+      row.queued:SetChecked(item.stage == "hand" and not item.hold)
       row.cancel:SetShown(item.canCancel or false)
       row.cancel:SetText(ns.AtAuctionHouse() and "Cancel" or "Cancel (Open AH)")
       Enable(row.cancel, ns.AtAuctionHouse())
-      row.vendor:SetShown(item.stage == "hand" and item.vendor > 0)
+      row.auction:SetShown(Unlisted(item))
+      Enable(row.auction, ns.AtAuctionHouse() and CanSell(item))
+      row.vendor:SetShown(Unlisted(item) and item.vendor > 0)
       Enable(row.vendor, ns.AtMerchant() and CanSell(item))
       row.donate:SetShown(item.stage == "bag" and not item.guilds)
     end })
@@ -1072,7 +1118,7 @@ local function BuildSell(page)
   end
   -- with a sale open below, a click on something else to sell goes on with that
   function list.click(item)
-    if not ns.sale then list.Pick(item) elseif item.stage == "hand" then ns.StartSale(item.id) end
+    if not ns.sale then list.Pick(item) elseif Unlisted(item) then Auction(item) end
   end
 
   local ShowActions = Actions(page, SELL_ACTIONS)
@@ -1105,8 +1151,10 @@ local function BuildSell(page)
     local rows = SellRows()
     SayTop(SellFacts(rows))
     local items, filter = Filter(rows)
+    AddProfit(items)
+    list.tail = filter.tail or CANCEL
     local width, height = list.Show(items, filter.empty or "Nothing here.", opened)
-    if ns.sale then ShowActions(false) else ShowActions(list.item) end
+    ShowActions(not ns.sale and list.item)
     return width, height + TOP + panel
   end
 end
@@ -1173,6 +1221,7 @@ local function LedgerTooltip(item)
     Say("Not counted yet. You get the deposit back if it sells.")
   end
   if r.pending then Say("Sold. Counts when the gold arrives by mail.", 1, 0.82, 0) end
+  if r.covered then Say("The guild's item. You pay for its lost deposits.") end
   if r.struck then Say("Crossed out, not counted.", 1, 0.4, 0.4) end
 end
 
@@ -1780,7 +1829,7 @@ local function BuildDataPage(page)
   end
 
   Line("big", "Blizzard auction data (optional)", 30)
-  Line("body", "Double-checks prices every hour and counts sales per day.", 28)
+  Line("body", "Gets prices from Blizzard every hour and counts sales per day.", 28)
   if not ns.HasHelper() then
     Line("body", "Needs Windows, a free Blizzard key and the GitHub version.", 28)
     Copy("Copy GitHub link", 150, "https://github.com/0xVANISHED/sweaty-guild-accountant/releases",
@@ -1904,6 +1953,13 @@ local function BuildGuildsPage(page)
   paid:SetPoint("LEFT", owed, "RIGHT", 12, 0)
   Hint(paid, "Paid", "You left, so the button at the guild bank can't do it.")
 
+  local payer, payerLabel = Row("Lost deposits")
+  local cover = Look.Check(body, function(on) ns.db.guilds[picked].coverDeposits = on or nil end)
+  cover:SetPoint("LEFT", payerLabel, "LEFT", 126, 0)
+  payer:SetPoint("LEFT", cover, "RIGHT", 6, 0)
+  payer:SetText("I pay them myself")
+  Hint(cover, "Lost deposits", "Off: they come out of the guild's profit. Only counts for new ones.")
+
   local noTabs = Row("Protected tabs")
   local boxes = {} -- one for each tab the bank can have
   for tab = 1, MAX_GUILDBANK_TABS or 8 do
@@ -1997,6 +2053,7 @@ local function BuildGuildsPage(page)
     local copper = ns.OwedToGuild(picked)
     owed:SetText(copper < 0 and "Nothing, it owes you " .. ns.Coins(-copper) or ns.Coins(copper))
     paid:SetShown(copper > 0 and picked ~= current)
+    cover:SetChecked(guild.coverDeposits or false)
 
     local known = ns.KnownTabs(picked)
     noTabs:SetText(#known == 0 and "Open the guild bank once to see its tabs." or "")
@@ -2067,8 +2124,18 @@ ns.On("ADDON_LOADED", function(name)
   local saved, defaults = ns.db.settings, ns.DEFAULTS
 
   Header("Selling")
-  Slider("UNDERCUT", "Undercut by", "%d%%", "0 matches the lowest price.", 0, 50, defaults.undercut,
-    function() return saved.undercut end, function(n) saved.undercut = n end)
+  Settings.CreateDropdown(category, Setting("PRICES", Settings.VarType.String, "Prices from other addons",
+    defaults.prices, function() return saved.prices end, function(first) saved.prices = first end),
+    function()
+      local choices = Settings.CreateControlTextContainer()
+      choices:Add("newest", "Automatic")
+      choices:Add("auctionator", "Auctionator first" .. (ns.HasAuctionator() and "" or " (not installed)"))
+      choices:Add("tsm", "TSM first" .. (ns.HasTSM() and "" or " (not installed)"))
+      choices:Add("none", "None")
+      return choices:GetData()
+    end, "Automatic picks the most relevant price from Auctionator, TSM and Blizzard.")
+  Slider("UNDERCUT", "Undercut by", "%d%%", "0 matches the lowest price. At the same price, the newest sells first.",
+    0, 50, defaults.undercut, function() return saved.undercut end, function(n) saved.undercut = n end)
   Settings.CreateDropdown(category, Setting("UNDERCUT_MOST", Settings.VarType.Number, "Undercut at most",
     defaults.undercutMost, function() return saved.undercutMost end, function(n) saved.undercutMost = n end),
     function()
@@ -2142,7 +2209,7 @@ end)
 
 -- show values that changed somewhere else, like in chat
 function ns.SettingsChanged()
-  local ids = { "UNDERCUT", "UNDERCUT_MOST", "BAIT", "MINIMAP", "DAYLIGHT" }
+  local ids = { "PRICES", "UNDERCUT", "UNDERCUT_MOST", "BAIT", "MINIMAP", "DAYLIGHT" }
   for _, limit in ipairs(ns.LIMITS) do ids[#ids + 1] = limit.id:upper() end
   for _, id in ipairs(ids) do Settings.NotifyUpdate("SWEATYGUILDACCOUNTANT_" .. id) end
 end

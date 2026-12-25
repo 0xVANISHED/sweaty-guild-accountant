@@ -13,11 +13,12 @@ local defaults = {
   undo = {},     -- [guildKey] = { t, text }, its books from before you put a backup back
   -- backup = { t, db }, all of it from before an update that changes how it's saved
   settings = {
-    undercut = 3, -- percent
+    undercut = 0, -- percent, 0 = match the lowest
     undercutMost = 10000, -- copper each, 0 = no limit
     ignoreBait = true,
+    prices = "newest", -- or the addon that goes first: "auctionator" or "tsm". "none" goes without them
     limits = { -- see ns.LIMITS
-      green = 5, red = 25, baitNext = 20, baitNormal = 50, baitUnits = 5, baitShare = 5, high = 3,
+      green = 5, red = 25, baitNext = 20, baitNormal = 30, baitUnits = 5, baitShare = 5, high = 3,
       likely = 70, maybe = 30, vendor = 20,
     },
     autoOpen = { guildBank = true, bank = false, auctionHouse = true, vendor = false },
@@ -90,7 +91,7 @@ function ns.SetLimit(name, n)
 end
 
 function ns.ResetSelling()
-  for _, name in ipairs({ "undercut", "undercutMost", "ignoreBait" }) do
+  for _, name in ipairs({ "undercut", "undercutMost", "ignoreBait", "prices" }) do
     ns.db.settings[name] = defaults.settings[name]
   end
   ns.db.settings.limits = CopyTable(defaults.settings.limits)
@@ -400,6 +401,10 @@ ns.On("ADDON_LOADED", function(name)
   end
   if ns.db.version < 7 then Split(ns.db) end
   ns.db.version = defaults.version
+  local openOn = ns.db.settings.openOn
+  for place, page in pairs(openOn) do
+    if page == "sell:My bags" then openOn[place] = "sell:My stuff" end -- its name before 1.0.2
+  end
   for key, was in pairs(ns.db.undo) do if was.t < time() - KEEP_BACKUP then ns.db.undo[key] = nil end end
   for _, guild in pairs(ns.db.guilds) do ApplyDefaults(guild, guildDefaults) end
   for _, who in pairs(ns.db.chars) do ApplyDefaults(who, charDefaults) end
@@ -431,8 +436,10 @@ function commands.undercut(rest)
   local percent = tonumber((rest:gsub("%%", "")))
   if percent and percent >= 0 and percent <= 50 then ns.db.settings.undercut = percent end
   ns.SettingsChanged()
-  local most = ns.db.settings.undercutMost
-  ns.Print("Undercut: %s%%%s.", ns.db.settings.undercut, most > 0 and ", at most " .. ns.Coins(most) or "")
+  local settings = ns.db.settings
+  if settings.undercut == 0 then ns.Print("Undercut: 0%, matches the lowest price.") return end
+  local most = settings.undercutMost
+  ns.Print("Undercut: %s%%%s.", settings.undercut, most > 0 and ", at most " .. ns.Coins(most) or "")
 end
 
 function commands.paid(rest)

@@ -11,7 +11,7 @@
 --
 -- what you owe the guild = sales - auction house cut - lost deposits - what you paid in.
 -- a deposit comes back in the mail when something sells, so only the listings that expired or got cancelled
--- actually cost you. the guild covers those
+-- actually cost you. the guild pays for those, unless you set guild.coverDeposits: then new ones go in your own books
 local _, ns = ...
 
 local function Journal(row)
@@ -66,9 +66,9 @@ local function YoursListed(key)
   return n
 end
 
--- your own items on Selling: character.mine = { { id, key, link, name, qty = units to sell, listed ones too } }. they
--- stay out of the guild's books, like any other auction of yours. the guild can be selling the same item, so ticks, the
--- queue and the panel know yours by its id, and the guild's by its key
+-- your own items on Selling: character.mine = { { id, key, link, name, qty = units to sell, listed ones too, fees = the
+-- deposits those lost } }. they stay out of the guild's books, like any other auction of yours. the guild can be
+-- selling the same item, so ticks, the queue and the panel know yours by its id, and the guild's by its key
 function ns.MineID(key) return "mine:" .. key end
 function ns.Mine(id) return ns.Find(ns.Character().mine, id) end
 
@@ -224,9 +224,9 @@ function ns.AddMine(row)
   if not mine then
     mine = { id = id, key = row.key, link = row.link, name = row.name }
     table.insert(ns.Character().mine, mine)
-    ns.SetHold(id, false)
   end
   mine.qty = qty
+  ns.SetHold(id, false)
   ns.Print("%d x %s added to To sell, as yours.", row.qty, ns.Label(row.link))
   ns.Changed()
 end
@@ -242,6 +242,7 @@ end
 local function SoldMine(key, qty)
   local mine = ns.Mine(ns.MineID(key))
   if not mine then return end
+  if mine.fees then mine.fees = mine.fees - ns.Share(mine.fees, qty, mine.qty) end
   mine.qty = mine.qty - qty
   if mine.qty <= 0 then ns.DropMine(mine.id) end
 end
@@ -500,10 +501,11 @@ function ns.AddAuction(info)
   local vendor = ns.VendorPrice(info.link)
   local auction = {
     id = info.id, key = info.key, link = info.link, name = info.name, char = ns.Me(),
-    qty = info.qty, sold = 0, back = 0, unit = info.unit, lowest = info.lowest, vendor = vendor,
-    deposit = deposit, refund = 0, t = t, ends = t + duration, hours = duration / 3600,
+    qty = info.qty, sold = 0, back = 0, unit = info.unit, lowest = info.lowest, older = info.older,
+    vendor = vendor, deposit = deposit, refund = 0, t = t, ends = t + duration, hours = duration / 3600,
     house = GetRealZoneText(), neutral = ns.IsNeutralDeposit(deposit, vendor, info.qty, duration / 3600),
-    scan = ns.LastScan(info.link), guess = info.guess, unsure = info.unsure, parts = {}, guildQty = 0,
+    scan = ns.LastScan(info.link), tsm = ns.LastTSM(info.key), guess = info.guess, unsure = info.unsure, parts = {},
+    guildQty = 0,
   }
   if guild then
     local most = info.mine and 0 or math.min(info.qty, info.guildMax or info.qty, ns.InHand(info.key))
@@ -562,11 +564,14 @@ local function CloseIfDone(a, reason, t)
     -- share by quantity; the running total keeps every copper accounted for
     local fee = math.floor(lost * units / a.qty + 0.5) - booked
     booked = booked + fee
-    local from = lot or own
-    if from then from.fees = from.fees + fee end
+    local guild = ns.db.guilds[lot and a.guild or own and a.ownGuild or ""]
+    local covered = guild and guild.coverDeposits
+    local from = lot or own or ns.Mine(ns.MineID(a.key))
+    if covered then lot, own = nil, nil elseif from then from.fees = (from.fees or 0) + fee end
     Journal({ t = t, type = "Lost deposit", side = lot and "guild" or "personal", guild = lot and a.guild or nil,
       lot = lot and lot.id, name = a.name, key = a.key, link = a.link, qty = n, fee = fee, net = -fee, note = reason,
-      donor = lot and lot.donor, char = a.char, own = own and own.id, ownGuild = own and a.ownGuild })
+      donor = lot and lot.donor, char = a.char, own = own and own.id, ownGuild = own and a.ownGuild,
+      covered = covered })
   end
   for _, part in ipairs(a.parts) do Book(Lot(a.guild, part.lot), part.qty) end
   for _, part in ipairs(a.own or {}) do Book(nil, part.qty, StruckLot(a.ownGuild, part.lot)) end
@@ -867,6 +872,28 @@ function ns.RecordPayment(copper, left)
       ns.Coins(math.abs(copper)))
   end
   ns.Changed()
+end
+
+-- the part of the lost deposits that goes with n out of all units
+function ns.Share(fees, n, all) return n < all and math.floor(fees * n / all + 0.5) or fees end
+
+-- the deposits that a guild's items lost: { [lot] = by its units that aren't sold yet, [row of a sale] = by the ones
+-- that did }. sold units take their share along, so what gets lost after that is on the rest
+function ns.LostDeposits(guildKey)
+  local lost, lots, units = {}, {}, {}
+  for _, lot in ipairs(ns.db.guilds[guildKey].lots) do lots[lot.id], lost[lot], units[lot] = lot, 0, lot.taken end
+  for _, r in ipairs(ns.db.journal) do
+    local lot = r.side == "guild" and r.guild == guildKey and lots[r.lot]
+    if lot and r.type == "Lost deposit" then
+      lost[lot] = lost[lot] + r.fee
+    elseif lot and (r.type == "Sale" or r.type == "Vendored") then
+      lost[r] = ns.Share(lost[lot], r.qty, units[lot])
+      lost[lot], units[lot] = lost[lot] - lost[r], units[lot] - r.qty
+    elseif lot and (r.type == "Returned" or r.type == "Untagged") then
+      units[lot] = units[lot] - r.qty
+    end
+  end
+  return lost
 end
 
 -- side is "guild" or "personal", and books says whose: the guild's key, or see ns.BooksOf. these are the ones to show

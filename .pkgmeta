@@ -12,5 +12,6 @@ ignore:
   - tests
   - README.md
 
-required-dependencies:
+optional-dependencies:
   - auctionator
+  - tradeskill-master

@@ -62,7 +62,9 @@ ns.On("AUCTION_HOUSE_AUCTION_CREATED", function(id)
   p.left = p.left - 1
   if p.left <= 0 then posting = nil end
   p.id = id
-  p.lowest = ns.sale and ns.sale.key == p.key and ns.sale.lowest or nil
+  local sale = ns.sale and ns.sale.key == p.key and ns.sale
+  p.lowest = sale and sale.lowest or nil
+  p.older = p.older or sale and sale.rows and ns.OthersAt(p.unit, p.key, sale.neutral or false, sale.rows) or nil
   p.mine = ns.PostingMine(p.key)
   ns.AddAuction(p)
 end)
@@ -151,6 +153,7 @@ function ns.NoteListings(key, rows)
   local w = watched[key]
   if not w or #rows == 0 then return end
   w.asked = true
+  ns.CountNewer(key, w.neutral, rows)
   local real, bait, after = ns.RealPrice(w.link, rows)
   local cheapest = {} -- the lowest ten prices, and how many there are of each
   for _, r in ipairs(rows) do
@@ -216,6 +219,7 @@ end
 --   soldSoon = units sold whose gold hasn't arrived
 --   ended    = "Cancelled", "Expired" or "Likely sold" (gone before its time was up). the rest is in your mail
 --   byYou    = you cancelled it
+--   older, newer = units of others at your price, see ns.CountNewer
 local function Ended(a) return a.byYou and "Cancelled" or a.ends > time() + 60 and "Likely sold" or "Expired" end
 
 local function MarkEnded(id)
@@ -285,27 +289,42 @@ local ADVICE = {
   relist = "|cff66ff66Worth it: yours likely won't sell in time.|r",
   wait = "|cffffcc66Better to wait: yours might still sell.|r",
   bait = "|cffffcc66Better to wait: this could be bait.|r",
-  vendor = "|cffffcc66Better to cancel and vendor it: that pays more.|r",
+  vendor = "|cffffcc66Better to cancel and vendor it: a sale likely won't bring more.|r",
 }
 
-local SHORT_ADVICE = { relist = "Relist", wait = "Wait", bait = "Wait", vendor = "Vendor it!" }
+local SHORT_ADVICE = { relist = "Relist", wait = "Wait", bait = "Wait", vendor = "Cancel and vendor it" }
 
+-- how likely an open auction still sells, what to do about it (nil for nothing), and the numbers behind that
+function ns.ListedAdvice(a, cheaper)
+  local odds
+  if cheaper then odds = cheaper.odds else odds = ns.SellChance(a, a.newer or 0) end
+  local advice = ns.RelistAdvice(a, ns.Remaining(a), cheaper, odds)
+  return odds, not cancelling[a.id] and SHORT_ADVICE[advice.best] or nil, advice
+end
+
+-- what to ask before you cancel, and what's best
 local function CancelText(a, id)
   local left, cheaper = ns.Remaining(a), ns.Undercut(a)
   local text = ("Cancel the auction of %d x %s?\nIt goes back on your To sell list, %s.\nYou lose the %s deposit.")
     :format(left, ns.Label(a.link), ns.OnHold(id) and "on hold" or "ready to sell again",
       ns.Coins(a.deposit - a.refund))
-  if not cheaper then return text end
-  local advice = ns.RelistAdvice(a, left, cheaper)
-  text = text .. ("\n\nNew price: about %s each, was %s.\nAfter the cut: %s. A vendor pays %s."):format(
-    ns.Coins(advice.price), ns.Coins(a.unit), ns.Coins(advice.net), ns.Coins(advice.vendor))
-  if cheaper.chance then
-    text = text .. ("\nChance yours still sells in time: about %d%%."):format(cheaper.chance * 100 + 0.5)
+  local odds, _, advice = ns.ListedAdvice(a, cheaper)
+  if not advice.best then return text end
+  if cheaper then
+    text = text .. ("\n\nNew price: about %s each, was %s.\nAfter the cut: %s. A vendor pays %s."):format(
+      ns.Coins(advice.price), ns.Coins(a.unit), ns.Coins(advice.net), ns.Coins(advice.vendor))
+  elseif advice.best == "relist" then
+    text = text .. ("\n\n%d at your price sell before yours. List it again and yours goes first.\nA vendor pays %s.")
+      :format(a.newer, ns.Coins(advice.vendor))
+  else
+    text = text .. ("\n\nIf it sells you get %s, with the deposit back.\nA vendor pays %s."):format(
+      ns.Coins(advice.sale), ns.Coins(advice.vendor))
   end
-  if a.relisted and time() - a.t < HOUR then
+  if odds then text = text .. ("\nChance yours still sells in time: about %d%%."):format(odds.chance * 100 + 0.5) end
+  if (cheaper or advice.best == "relist") and a.relisted and time() - a.t < HOUR then
     text = text .. "\n|cffff9966You relisted it within the hour. Someone is watching this item.|r"
   end
-  return text .. "\n\n" .. ADVICE[advice.best]
+  return text .. "\n\n" .. ADVICE[advice.best], advice.best
 end
 
 -- the item stays tagged, and goes first in line once it's back
@@ -320,9 +339,11 @@ function ns.CancelAuction(row)
     ns.Print("Someone bid on it, so cancelling costs extra. Use the Auctions tab.")
     return
   end
-  ns.Ask(CancelText(a, row.id), function()
+  local text, best = CancelText(a, row.id)
+  ns.Ask(text, function()
     if not atAuctionHouse then return end
     cancelling[a.id] = row.id
+    if best == "vendor" then ns.NoteVendor(a.key, true) end
     C_AuctionHouse.CancelAuction(a.id)
     ns.Refresh()
   end)
@@ -349,7 +370,7 @@ local function Relisting(key) return ns.Relisting(key) or ns.Relisting(ns.MineID
 -- (see ns.Undercut)
 function ns.AuctionStage(a)
   local stage, text = Stage(a)
-  local cheaper, look, advice
+  local cheaper, look
   if stage == "listed" then cheaper, look = ns.Undercut(a) end
   if cancelling[a.id] then
     text = "1 of 3, Cancelling"
@@ -358,11 +379,10 @@ function ns.AuctionStage(a)
   elseif cheaper then
     text = (cheaper.bait and "Bait? by " or "Undercut by ") .. ns.Coins(cheaper.by)
     if cheaper.tiers then text = ("%s (%d cheaper)"):format(text, cheaper.ahead) end
-    advice = SHORT_ADVICE[ns.RelistAdvice(a, ns.Remaining(a), cheaper).best]
   elseif look and text == "Listed" then
-    text = "Listed (cheapest)"
+    text = look.newer and ("Matched (%d sell first)"):format(look.newer) or "Listed (cheapest)"
   end
-  return stage, text, cheaper, look, advice
+  return stage, text, cheaper, look
 end
 
 -- say it in chat too, once for each auction
@@ -682,7 +702,8 @@ end
 
 function ns.VendorThis(row)
   if not atMerchant then return end
-  local qty = math.min(row.inBags, ns.InHand(row.id))
+  local yours = row.mine or row.stage == "bag"
+  local qty = row.stage == "bag" and row.qty or math.min(row.inBags, ns.InHand(row.id))
   local each = ns.VendorPrice(row.link)
   if qty < 1 or each <= 0 then return end
   local text = ("Sell %d x %s to this vendor for %s?"):format(qty, ns.Label(row.link), ns.Coins(each * qty))
@@ -691,7 +712,10 @@ function ns.VendorThis(row)
     local more = ns.Coins(worth.afterCut * qty)
     text = text .. "\n\n|cffff9966The auction house pays about " .. more .. " after the cut.|r"
   end
-  ns.Ask(text, function() SellToMerchant(row.key, row.link, qty, row.mine) end)
+  if row.guilds then
+    text = text .. "\n\n|cffff9966You took these out of the guild bank. Only say yes if they're yours.|r"
+  end
+  ns.Ask(text, function() SellToMerchant(row.key, row.link, qty, yours) end)
 end
 
 -- right-clicking a tagged item at a merchant counts too. if you also have your own units of it, those go

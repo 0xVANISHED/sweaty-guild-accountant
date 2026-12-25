@@ -467,12 +467,14 @@ C_AuctionHouse = {
   GetNumCommoditySearchResults = function(id) return #(W.market[id] or {}) end,
   GetCommoditySearchResultInfo = function(id, i)
     local r = W.market[id] and W.market[id][i]
-    return r and { unitPrice = r[1], quantity = r.qty or 1, containsOwnerItem = r[2] or false }
+    -- own = how many of them are yours, when it's not all of the row
+    return r and { unitPrice = r[1], quantity = r.qty or 1, containsOwnerItem = r[2] or false,
+      numOwnerItems = r.own or r[2] and (r.qty or 1) or 0 }
   end,
   GetNumItemSearchResults = function(key) return #(W.market[key.itemID] or {}) end,
   GetItemSearchResultInfo = function(key, i)
     local r = W.market[key.itemID][i]
-    return { buyoutAmount = r[1], containsOwnerItem = r[2] or false, itemLink = r[3] or W.Link(key.itemID),
+    return { buyoutAmount = r[1], quantity = r.qty or 1, containsOwnerItem = r[2] or false, itemLink = r[3] or W.Link(key.itemID),
       itemKey = key }
   end,
   QueryOwnedAuctions = function() C_Timer.After(0.1, function() W.Fire("OWNED_AUCTIONS_UPDATED") end) end,

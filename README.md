@@ -17,6 +17,8 @@ What it does:
 
 - list on AH or sell to a vendor, whichever pays more
 
+- uses the price addons you already have (Auctionator, TSM), or a Blizzard API key. got more than one? it picks the most relevant price
+
 - highlights undercut auctions, with a button to cancel and relist, while skipping bait prices!
 
 - books sales, cuts, deposits and lost deposits from your mail. so when you sell something from the guild, the fees are taken out of the profit price for you
@@ -48,8 +50,17 @@ How you use it:
 Required:
 
 - World of Warcraft Forever (interface 16001)
-- [Auctionator](https://www.curseforge.com/wow/addons/auctionator). scan once so there are prices
 - a guild with a bank, and permission to withdraw
+
+For prices, any of these. Have one? It uses it. Have more? It picks the most relevant price out of all of them, for every item:
+
+| | |
+|---|---|
+| [Auctionator](https://www.curseforge.com/wow/addons/auctionator) | prices from your own scans. scan once so there are some |
+| [TSM](https://www.curseforge.com/wow/addons/tradeskill-master) (TradeSkillMaster) + its desktop app | prices without scanning |
+| a [Blizzard API key](https://develop.battle.net), on Windows | prices from Blizzard, every hour. see [Auction data](#auction-data) |
+
+Have none? It still checks the live price when you sell, you just don't see any prices before that.
 
 Optional:
 
@@ -57,14 +68,12 @@ Optional:
 |---|---|
 | DaylightUI | its look. switch between that and the game's next to the cog |
 | WaylaidCost | what waylaid crates and writs cost to fill. the cheap ones sell for more, so they rank higher |
-| Windows + a [Blizzard API key](https://develop.battle.net) | an hourly second look at prices, sales per day. see [Auction data](#auction-data) |
 
 ## Install
 
-1. Install Auctionator.
-2. Get it from [CurseForge](https://www.curseforge.com/wow/addons/sweaty-guild-accountant), or download the zip from [releases](https://github.com/0xVANISHED/sweaty-guild-accountant/releases).
-3. Zip only: extract it into `World of Warcraft\_forever_\Interface\AddOns`.
-4. Restart the game.
+1. Get it from [CurseForge](https://www.curseforge.com/wow/addons/sweaty-guild-accountant), or download the zip from [releases](https://github.com/0xVANISHED/sweaty-guild-accountant/releases).
+2. Zip only: extract it into `World of Warcraft\_forever_\Interface\AddOns`.
+3. Restart the game.
 
 From source: copy `SweatyGuildAccountant` and `SweatyGuildAccountant_Data` into `AddOns`.
 
@@ -87,7 +96,7 @@ Want something in a fixed spot? Pick a label next to the picture and paint squar
 
 Away from the bank, **Guild bank** and **Sort bank** show the last known inventory, in a big orange border. Open the guild bank to update it.
 
-**Selling** opens on what's still to sell, with the same **Vendor** and **Advice** as the guild bank. **Status** says where it is: in your bags, in your own bank, or probably in the mail. Time left and sell chance are under **Listed**. At a vendor, **Vendor it** on a row sells it right there.
+**Selling** opens on what's still to sell, with the same **Vendor** and **Advice** as the guild bank. **Status** says where it is: in your bags, in your own bank, or probably in the mail. Time left and sell chance are under **Listed**. **Profit** is there once something lost a deposit: what's left after the cut and every deposit it lost so far. **Auction it** on a row shows you the price before you post it, **Vendor it** sells it to a vendor.
 
 Undercut auctions say by how much, in color:
 
@@ -96,11 +105,13 @@ Undercut auctions say by how much, in color:
 - red: more than 25% lower
 - yellow: could be bait
 
+**Matched** means somebody listed at your price after you did. The newest sells first, so those count in the sell chance.
+
 **Sell chance** is how likely all of it sells in the time it has left. `no data` means too few sales to tell. Hover the column name for the colors.
 
-**Advice** says **Relist**, **Wait** or **Vendor it!**. Hover for the reason. "Check for undercuts" looks again. **Cancel** shows what you lose, then takes three steps: cancel, get it from the mail, post at the new price. The item goes back on **To sell**. Untick it to keep it, or **Untrack** to take it off the list. Not the guild's? **Not a guild item** takes it out of the books.
+**Advice** says **Relist**, **Wait** or **Cancel and vendor it**, or nothing when it's fine. Hover for the reason. "Check for undercuts" looks again. **Cancel** shows what you lose, then takes three steps: cancel, get it from the mail, then post it at the new price or vendor it. The item goes back on **To sell**. Untick it to keep it, or **Untrack** to take it off the list. Not the guild's? **Not a guild item** takes it out of the books.
 
-Got something of your own to sell? **Selling > My bags**, click it, then **Add**. It gets the same prices, warnings and buttons, and says **Mine**. The guild's ledger, report and leaderboard leave it out. **Donate** on a row gives it to the guild instead: it goes in the guild's ledger and on **To sell**, with you as the donor.
+Got something of your own to sell? **Selling > My stuff** works just like **To sell**: same columns, tick box and buttons. It says **Mine**, and the guild's ledger, report and leaderboard leave it out. Tick it and it's on **To sell** too, for **Sell all queued**. If you took it out of the guild bank, it asks first. **Donate** gives it to the guild instead: it goes in the guild's ledger and on **To sell**, with you as the donor.
 
 Bait (a few units listed cheap, so you match them) is skipped when pricing. Turn that off in the settings. All these limits are there too.
 
@@ -121,7 +132,7 @@ The window opens by itself at the guild bank and the auction house. Under **Auto
 | `/sweaty tag [item] 20` | sell something already in your bags |
 | `/sweaty donor [item] Name` | set who donated it |
 | `/sweaty paid 12.5` | gold you paid in by hand |
-| `/sweaty undercut 5` | percent below the lowest price. default 3, 0 matches it. the most it takes off is in the settings |
+| `/sweaty undercut 5` | percent below the lowest price. default 0, that matches it. the most it takes off is in the settings |
 | `/sweaty settings` | also under Options > AddOns |
 | `/sweaty minimap` | show or hide the minimap button |
 | `/sweaty daylight on\|off` | DaylightUI look |
@@ -142,7 +153,7 @@ What the guild keeps. It says **Reserve** and is never in **Best to sell**:
 What goes to a vendor (**Vendor it!**), whatever it says at the auction house:
 
 - junk: anything gray, and white or green stuff the game itself calls junk. if that stacks it's probably for a quest or a reputation, so we keep it. lockboxes aren't junk
-- anything a vendor sells for gold: food, drinks, dye, thread, recipes. the addon learns it from the vendors you visit. limited stock and blue or better don't count
+- anything a vendor sells for gold: food, drinks, dye, thread, recipes. Auctionator learns it from the vendors you visit, so it takes that addon. limited stock and blue or better don't count
 - scrolls of agility, intellect, protection, spirit, stamina and strength. everybody has those
 - raid and quest stuff stays, also when a vendor sells it, like the free action potion recipe
 - everything else goes where it makes more, cooked food and potions too: a vendor, or an auction after the cut and the deposits it will likely lose
@@ -154,17 +165,30 @@ What's best to sell:
 - then little use to the guild and good money. use is 1 to 5, and each point counts as much as four times the money
 - good money is the price after the cut times the chance that it sells, plus what a vendor pays if it doesn't
 - three full stacks in the bank make it one point less useful. gear gets more useful the more members near its level can wear it
-- the usual price is the median of the last 14 days, and needs 3 of them. 30% below that: wait
+- the usual price is the median of the last 14 days, and needs 3 of them. until then it's TSM's, if you have it: the lower one of its market value and its historical price. 30% below that: wait
 - crates and writs that are cheap to fill go up, expensive ones go down
 
 Prices, bait and undercuts:
 
-- undercut by 3% (s), but at most 1g (s) an item. never yourself
+- the most relevant price is the first one of these that you have:
+  1. your own search from the last hour
+  2. today's Auctionator scan
+  3. Blizzard's hourly data
+  4. TSM. it only gets new prices when you log in or `/reload`
+  5. an older scan or search
+- want Auctionator or TSM to always go first, or neither? (s)
+- sales per day come from Blizzard's data for your auction house. without it, TSM's average for your region
+- when you sell something it always checks the live price
+- match the lowest price (s). at the same price the newest sells first, the game says so itself. rather go below? set a percentage, it takes off at most 1g (s) an item. never undercuts yourself
 - bait is a few units at least 20% (s) below both the next price and the normal one. few = 5% (s) of what others have up, at least 1
-- below half (s) the normal price, up to 5 (s) can be bait, but never more than a third of what's up
+- 30% (s) below the normal price, up to 5 (s) can be bait, but never more than a third of what's up
+- nothing else up to compare with, or a price from an addon or Blizzard that doesn't say how many? then only below half the normal price
 - a big gap, fewer than 10 up and no history: we can't tell, so you get a warning
 - an undercut of up to 5% (s) is fine if yours still sells 7 times out of 10 (s). more than 25% (s) is a lot
-- undercut? wait if it still sells 3 times out of 10 (s) or has under 2 hours left. relist if not, unless a vendor pays more
+- undercut? wait if it still sells 3 times out of 10 (s) or has under 2 hours left. relist if not, unless that likely won't bring more than a vendor: then cancel and vendor it
+- matched? no alarm. relist only if yours likely won't sell, and going first again is worth more than the deposit
+- the game doesn't say who listed first. so what's at your price when you list is older, and what gets added is newer
+- nobody cheaper? cancel and vendor it if a vendor pays more than the sale and the deposit you'd get back. also if it likely won't sell, and a vendor pays the same or more than the sale
 - more than 3 times (s) the normal price gets a warning
 - list for the time that likely loses the least in deposits. longer if that costs under 1% of the sale
 - the neutral auction house has to pay 10% and 1g more, and sell at least one a day
@@ -172,7 +196,7 @@ Prices, bait and undercuts:
 Whose money, whose credit:
 
 - whatever you take out of the bank is for sale, unless you untrack it or turn that off
-- the cut and lost deposits are on the guild, not on you
+- the cut and lost deposits are on the guild, not on you. rather pay for lost deposits yourself? turn it on in the settings, under **Data**. it's per guild, only counts for new ones, and those go in your own ledger
 - your own and the guild's of the same item, at different prices: the guild gets the cheaper auction
 - whoever put it in the bank first gets the credit, also after somebody took it out and put it back
 - crafted by a guild member: all the credit is theirs. a maker from outside doesn't count
@@ -182,7 +206,7 @@ Whose money, whose credit:
 
 ## Auction data
 
-Optional, everything works without it. It double-checks Auctionator's scans and the live prices, so you see when someone undercuts you. Windows only. Not in the CurseForge version.
+Optional, everything works without it. It gets the prices from Blizzard every hour, so you see when someone undercuts you. Windows only. Not in the CurseForge version.
 
 1. Get a client ID and secret at [develop.battle.net](https://develop.battle.net).
 2. Paste them in the settings, under **Blizzard auction data**. Click **Find my auction house**. Quit the game.
