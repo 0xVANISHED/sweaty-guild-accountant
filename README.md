@@ -201,7 +201,7 @@ Whose money, whose credit:
 - whoever put it in the bank first gets the credit, also after somebody took it out and put it back
 - crafted by a guild member: all the credit is theirs. a maker from outside doesn't count
 - `/sweaty donor` beats all of that
-- leaderboard: what sold counts for what it made, the rest for today's price. gold counts minus what they took out. taking your own stuff back doesn't count
+- leaderboard: what sold counts for what it made, the rest for today's price. gold counts minus what they took out. the same amount out and back in within the hour was only moved. taking your own stuff back doesn't count
 - the bank is worth what it goes for at the auction house now, before the cut, or at a vendor if that's more
 
 ## Auction data

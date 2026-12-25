@@ -98,10 +98,10 @@ end
 -- UNKNOWN takes the rest. { { name, now = since then, all, sold = anything since then } }, best first
 local UNKNOWN = "Unknown"
 local function DonorTotals(guildKey, since)
-  local byName, list = {}, {}
+  local byName, list, WholeName = {}, {}, ns.WholeNames(guildKey)
   for _, r in ipairs(ns.db.journal) do
     if ns.InBooks(r, "guild", guildKey) and not r.struck and (IsSale(r) or (r.fee or 0) > 0) then
-      local name = ns.ShortName(r.donor) or UNKNOWN
+      local name = WholeName(r.donor) or UNKNOWN
       local d = byName[name]
       if not d then
         d = { name = name, now = 0, all = 0 }
@@ -367,13 +367,14 @@ local function JournalSheet(side, books)
   local rows = { { "Date", "What", "Item", "Qty~i",
     "Sale price~g", "AH cut~g", "Lost deposit~g", "Net~g", "Paid to guild~g", "Vendor price each~g",
     "Donated by", "Note", "Character", "Listed at each~g", "Deposit held~g", "Listed for" } }
+  local WholeName = ns.WholeNames(books)
   for _, r in ipairs(ns.db.journal) do
     if ns.InBooks(r, side, books) then
       -- struck rows keep their place without amounts, so the columns still add up
       local g = r.struck and {} or r
       rows[#rows + 1] = { Stamp(r.t), (r.struck and "Struck: " or "") .. r.type, r.name, r.qty,
         Gold(g.gross), Gold(g.cut), Gold(g.fee), Gold(g.net), Gold(g.paid), Gold(g.vendor),
-        ns.ShortName(r.donor) or "", r.note or "", ns.ShortName(r.char) or "",
+        WholeName(r.donor) or "", r.note or "", ns.ShortName(r.char) or "",
         Gold(g.unit), Gold(g.deposit), r.hours and ("%dh"):format(r.hours) or "" }
     end
   end
@@ -387,17 +388,18 @@ local function LotStatus(lot)
   return "Returned"
 end
 
-local function ItemsSheet(guild)
+local function ItemsSheet(guild, guildKey)
   local rows = { { "Taken", "Item", "Status", "Qty taken~i", "Qty sold~i", "Listings~i",
     "Sales~g", "AH cut~g", "Lost deposits~g", "Profit~g",
     "Vendor would pay~g", "Better than vendor~g", "Donated by" } }
+  local WholeName = ns.WholeNames(guildKey)
   for _, lot in ipairs(guild.lots) do
     local profit = lot.gross - lot.cut - lot.fees
     local done = lot.sold + lot.vendored
     local vendor = lot.vendor * done
     rows[#rows + 1] = { Stamp(lot.t), lot.name, LotStatus(lot), lot.taken, done, lot.tries,
       Gold(lot.gross), Gold(lot.cut), Gold(lot.fees), Gold(profit),
-      Gold(vendor), done > 0 and Gold(profit - vendor) or "", ns.ShortName(lot.donor) or "" }
+      Gold(vendor), done > 0 and Gold(profit - vendor) or "", WholeName(lot.donor) or "" }
   end
   return rows
 end
@@ -420,7 +422,7 @@ local function BankSheet(guild)
   local function Tab(i) return i and (guild.tabs[i] or "Tab " .. i) or "" end
   local lines = {}
   for tab, log in pairs(guild.log) do
-    for i, r in ipairs(log) do lines[#lines + 1] = { r = r, tab = tab, i = i } end
+    for i, r in ipairs(ns.Lines(log)) do lines[#lines + 1] = { r = r, tab = tab, i = i } end
   end
   table.sort(lines, function(a, b)
     if a.r.t ~= b.r.t then return a.r.t > b.r.t end
@@ -439,8 +441,9 @@ end
 
 local function BankMoneySheet(guild)
   local rows = { { "Date (to the hour)", "Who", "What", "Amount~g" } }
-  for i = #guild.moneyLog, 1, -1 do
-    local r = guild.moneyLog[i]
+  local lines = ns.Lines(guild.moneyLog)
+  for i = #lines, 1, -1 do
+    local r = lines[i]
     rows[#rows + 1] = { Stamp(r.t), ns.ShortName(r.name) or UNKNOWN, WHAT[r.kind] or r.kind, Gold(r.amount) }
   end
   return rows
@@ -651,7 +654,7 @@ function ns.BuildExport()
     if guild and (#guild.lots > 0 or #guild.struck > 0 or next(guild.log)) then
       Book(name, name .. " guild ledger", {
         { "Summary", SummarySheet("guild", name, name) },
-        { "Items", ItemsSheet(guild) },
+        { "Items", ItemsSheet(guild, name) },
         { "Ledger", JournalSheet("guild", name) },
         { "Donors", DonorsSheet(name) },
         { "Bank items", BankSheet(guild) },

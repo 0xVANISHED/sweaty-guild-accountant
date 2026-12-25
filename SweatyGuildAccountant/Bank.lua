@@ -436,25 +436,45 @@ end
 local HOUR, DAY = 3600, 86400
 local MONEY_LOG = TABS + 1
 
-local function Same(old, new)
-  for _, field in ipairs({ "kind", "qty", "from", "to", "amount" }) do
-    if old[field] ~= new[field] then return false end
-  end
-  -- names and items can still be loading
-  if old.name and new.name and old.name ~= new.name or old.key and new.key and old.key ~= new.key then return false end
-  -- months count as 30 days here, so old lines are less exact
-  return math.abs(old.t - new.t) <= (time() - new.t > 25 * DAY and 4 * DAY or 2 * HOUR)
+-- the game calls a repair a withdrawal later on
+local function Kind(r) return r.kind == "repair" and "withdraw" or r.kind end
+
+-- names and items can still be loading
+local function Alike(old, new)
+  return Kind(old) == Kind(new) and old.qty == new.qty and old.amount == new.amount and old.from == new.from
+    and old.to == new.to and (not old.name or not new.name or old.name == new.name)
+    and (not old.key or not new.key or old.key == new.key)
 end
 
--- the end of what we saved has to match the start of what the game shows now. returns how many lines do
-local function Overlap(saved, lines)
-  for n = math.min(#lines, #saved), 1, -1 do
-    local i = 1
-    while i <= n and Same(saved[#saved - n + i], lines[i]) do i = i + 1 end
-    if i > n then return n end
-  end
-  return 0
+-- months count as 30 days here, so old lines are less exact
+local function Same(old, new)
+  return Alike(old, new) and math.abs(old.t - new.t) <= (time() - new.t > 25 * DAY and 4 * DAY or 2 * HOUR)
 end
+
+-- the start of what the game shows is the end of what we saved. mostly line by line, but it can turn two lines around
+-- later on, or put one in between. returns { [number in lines] = number in saved }, how many that are, the last one
+-- of lines and the first one of saved
+local NEAR = { 0, 1, -1, 2, -2 }
+local function Match(saved, lines, Fits)
+  local best, most, last, start = {}, 0, 0, #saved + 1
+  for first = #saved, math.max(1, #saved - #lines - 1), -1 do
+    local known, used, at, n, to = {}, {}, first, 0, 0
+    for i, line in ipairs(lines) do
+      for _, step in ipairs(NEAR) do
+        local k = at + step
+        if k >= first and saved[k] and not used[k] and Fits(saved[k], line) then
+          known[i], used[k], at, n, to = k, true, math.max(at, k + 1), n + 1, i
+          break
+        end
+      end
+      if i == 3 and n == 0 then break end -- starts somewhere else
+    end
+    if n > most then best, most, last, start = known, n, to, first end
+  end
+  return best, most, last, start
+end
+
+local function Link(link) return link ~= "" and link or nil end -- it's "" while the item loads
 
 -- add the lines of the game's log that we don't have yet
 local function Merge(saved, lines)
@@ -462,14 +482,14 @@ local function Merge(saved, lines)
   if lines[1].t > lines[n].t then
     for i = 1, math.floor(n / 2) do lines[i], lines[n + 1 - i] = lines[n + 1 - i], lines[i] end
   end
-  local start = #saved - Overlap(saved, lines)
+  local known, _, last = Match(saved, lines, Same)
   for i, line in ipairs(lines) do
-    local old = saved[start + i]
+    local old = saved[known[i]]
     if old then
-      old.name, old.key, old.link = old.name or line.name, old.key or line.key, old.link or line.link
+      old.name, old.key, old.link = old.name or line.name, old.key or line.key, Link(old.link) or line.link
       old.t = math.min(old.t, line.t)
-    else
-      saved[start + i] = line
+    elseif i > last then
+      saved[#saved + 1] = line
     end
   end
   for i = #saved - 1, 1, -1 do saved[i].t = math.min(saved[i].t, saved[i + 1].t) end
@@ -494,6 +514,72 @@ local function Save(saved, lines)
   seen[saved] = answer
   Merge(saved, lines)
   return true
+end
+
+-- up to 1.0.2, one line that the game had changed made the whole end of the log go in a second time. nothing gets taken
+-- out of what we saved, but the copies don't count. the second one has the right times, and only the first one still
+-- knows what was a repair
+local COPY = 5 -- different lines in a row aren't a coincidence
+local function IsCopy(saved, lines, known, n, last, first)
+  local ends, seen, different = false, {}, 0
+  for i, at in pairs(known) do
+    local r = lines[i]
+    local what = table.concat({ Kind(r), r.name or "", r.key or "", r.qty or r.amount or "" }, "|")
+    different, seen[what], ends = different + (seen[what] and 0 or 1), true, ends or at == #saved
+  end
+  return known[1] and ends and different >= COPY and n >= 0.8 * math.max(last, #saved - first + 1)
+end
+
+local function FindCopies(log)
+  local skip = {}
+  for i = 2, #log do
+    if log[i].t == log[i - 1].t then -- the first copy ends with the time that the second one starts with
+      local saved = { unpack(log, math.max(1, i - 27), i - 1) }
+      local lines = { unpack(log, i, math.min(#log, i + 24)) }
+      local known, n, last, first = Match(saved, lines, Alike)
+      for k = 1, IsCopy(saved, lines, known, n, last, first) and last or 0 do
+        local old, new = saved[known[k]], lines[k]
+        if old and old.kind == new.kind and skip[old] ~= "second" then skip[old] = "first" else skip[new] = "second" end
+      end
+    end
+  end
+  return skip
+end
+
+-- the lines of a saved log, each one once
+local copies = setmetatable({}, { __mode = "k" }) -- [log] = the lines to skip. there won't be new ones
+function ns.Lines(log)
+  copies[log] = copies[log] or FindCopies(log)
+  local lines = {}
+  for _, r in ipairs(log) do if not copies[log][r] then lines[#lines + 1] = r end end
+  return lines
+end
+
+-- one person can be in the books with and without a surname: a donation of yours has your first name, the bank's log
+-- all of it. returns what turns both into the whole name, unless two people have that first name
+function ns.WholeNames(guildKey)
+  local guild, whole = ns.db.guilds[guildKey], {}
+  if not guild then return ns.ShortName end
+  local logs = { guild.moneyLog }
+  for _, log in pairs(guild.log) do logs[#logs + 1] = log end
+  for _, log in ipairs(logs) do
+    for _, r in ipairs(log) do
+      local name = ns.ShortName(r.name) or ""
+      local first = name:lower():match("^(%S+) ")
+      if first then
+        whole[name:lower()] = name
+        if whole[first] == nil then whole[first] = name elseif whole[first] ~= name then whole[first] = false end
+      end
+    end
+  end
+  for char in pairs(ns.MembersOf(guildKey)) do
+    local full = ns.db.chars[char].full
+    if full and full ~= char then whole[char:lower()] = full end
+  end
+  return function(name)
+    name = ns.ShortName(name)
+    return name and whole[name:lower()] or name
+  end
 end
 
 local donorCache
@@ -610,7 +696,9 @@ local function Replay(guild)
     end
     if n > 0 then Put(to, name, n, t) end
   end
-  for r, tab in EachLine(guild.log) do
+  local logs = {}
+  for tab, log in pairs(guild.log) do logs[tab] = ns.Lines(log) end
+  for r, tab in EachLine(logs) do
     if r.key then
       local bank, hand, qty = Pile(inBank, tab, r.key), Pile(taken, r.name or "", r.key), math.max(1, r.qty or 1)
       if r.kind == "deposit" then
@@ -760,11 +848,15 @@ local function EveryItem()
   return items, tabs
 end
 
--- [your character] = what it paid the guild back
-local function PaidBack(guildKey)
+-- [your character] = what it paid the guild back, less what the guild paid out. seen = the last gold line in the log:
+-- a payout after that isn't in there yet
+local function PaidBack(guildKey, WholeName, seen)
   local paid = {}
   for _, r in ipairs(ns.db.journal) do
-    if r.side == "guild" and r.guild == guildKey and r.char then paid[r.char] = (paid[r.char] or 0) + (r.paid or 0) end
+    if r.side == "guild" and r.guild == guildKey and r.char then
+      local char, amount = WholeName(r.char), r.paid or 0
+      paid[char] = (paid[char] or 0) + (amount < 0 and r.t > seen and 0 or amount)
+    end
   end
   return paid
 end
@@ -780,13 +872,29 @@ local function TakenToSell(guild)
   return taken
 end
 
+-- the same amount out and back in within an hour was only moved, whoever put it back: { [line] = true }
+local function OnlyMoved(gold)
+  local moved = {}
+  for i, r in ipairs(gold) do
+    for k = i + 1, r.kind == "withdraw" and #gold or 0 do
+      local back = gold[k]
+      if back.t > r.t + HOUR then break end
+      if back.kind == "deposit" and back.amount == r.amount and not moved[back] then
+        moved[r], moved[back] = true, true
+        break
+      end
+    end
+  end
+  return moved
+end
+
 -- everything people gave and didn't take back: { [name] = { gold, items = { [link] = qty } } }, and since when we know.
 -- without what you took out to sell, that counts once it sells
 function ns.Gifts()
   local guild, guildKey = ns.Guild()
-  local gifts, since = {}, time()
+  local gifts, since, gold, WholeName = {}, time(), ns.Lines(guild.moneyLog), ns.WholeNames(guildKey)
   local function Gift(name)
-    name = ns.ShortName(name)
+    name = WholeName(name)
     gifts[name] = gifts[name] or { gold = 0, items = {} }
     return gifts[name]
   end
@@ -795,10 +903,7 @@ function ns.Gifts()
     local items = Gift(name).items
     items[link] = (items[link] or 0) + qty
   end
-  local paid = PaidBack(guildKey)
-  local function Mine(name) -- which of your characters is that?
-    for char in pairs(paid) do if ns.SamePerson(name, char) then return char end end
-  end
+  local paid = PaidBack(guildKey, WholeName, gold[1] and gold[#gold].t or 0)
 
   -- what's still in the bank
   local items, tabs = EveryItem()
@@ -811,12 +916,12 @@ function ns.Gifts()
   for _, log in pairs(guild.log) do
     for _, r in ipairs(log) do
       since = math.min(since, r.t)
-      if r.key then links[r.key] = r.link or links[r.key] or "item:" .. r.key:match("^%d+") end
+      if r.key then links[r.key] = Link(r.link) or links[r.key] or "item:" .. r.key:match("^%d+") end
     end
   end
   for who, piles in pairs(Cache(guild).taken) do
     for key, pile in pairs(piles) do
-      local skip = Mine(who) and selling[key] or 0
+      local skip = paid[WholeName(who)] and selling[key] or 0 -- you
       for i = #pile, 1, -1 do
         local n = math.min(skip, pile[i].qty)
         skip = skip - n
@@ -825,12 +930,13 @@ function ns.Gifts()
     end
   end
 
-  for _, r in ipairs(guild.moneyLog) do
+  local moved = OnlyMoved(gold)
+  for _, r in ipairs(gold) do
     since = math.min(since, r.t)
     local sign = r.kind == "deposit" and 1 or r.kind == "withdraw" and -1
-    if r.name and sign then Gift(r.name).gold = Gift(r.name).gold + sign * r.amount end
+    if r.name and sign and not moved[r] then Gift(r.name).gold = Gift(r.name).gold + sign * r.amount end
   end
-  for name, gift in pairs(gifts) do gift.gold = math.max(0, gift.gold - (paid[Mine(name)] or 0)) end
+  for name, gift in pairs(gifts) do gift.gold = math.max(0, gift.gold - (paid[name] or 0)) end
   return gifts, since
 end
 

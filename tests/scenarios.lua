@@ -4248,6 +4248,109 @@ Test("leaderboard: used by somebody else counts, taking your own back doesn't", 
   Eq(Givers({ "deposit", "Mirelle", "20", 1 }), "1 Aldrun Ash 10s")
 end)
 
+Test("a repair that the game calls a withdrawal later on doesn't put the gold in the log again", function()
+  local ns = Reset() local you, log = "Tester Ashford"
+  local function Gold(kind, name, amount, hours) return { kind, name, amount, 0, 0, 0, hours } end
+  local function Visit(...)
+    W.moneyLog = { ... } OpenBank() W.Fire("GUILDBANKLOG_UPDATE") CloseBank() log = ns.Guild().moneyLog
+    return Places(ns.DiscordReport("leaderboard"), "BIGGEST GIVERS")
+  end
+  ns.RecordPayment(5000)
+  Eq(Visit(Gold("deposit", "Mirelle", 900, 5), Gold("repair", "Mirelle", 70, 3), Gold("deposit", you, 5000, 0)), "1 Mirelle 9s")
+  W.Advance(7200)
+  Eq(Visit(Gold("deposit", "Mirelle", 900, 7), Gold("withdraw", "Mirelle", 70, 5), Gold("deposit", you, 5000, 2),
+    Gold("deposit", "Brunda", 100, 0)), "1 Mirelle 9s, 2 Brunda 1s")
+  Eq(#log, 4) Eq(log[2].kind, "repair", "the first answer was the right one")
+end)
+
+Test("the bank's log: two lines that turn around or a new one in between don't put the rest in again", function()
+  local ns = Reset() W.bank = { { id = ORE, qty = 20 } } local log
+  local function Visit(...) W.log = { ... } OpenBank() W.Fire("GUILDBANKLOG_UPDATE") CloseBank() log = ns.Guild().log[1] return #log end
+  local a, b, c, d = Dep("Mirelle", ORE, 5, 1), Dep("Hrothgar", SWORD, 1, 1), Dep("Mirelle", FLASK, 2, 1), Dep("Brunda", ORE, 7, 0, 3)
+  local move = { "move", "Hrothgar", W.Link(SWORD), 1, 1, 1, 0, 0, 1, 0 }
+  Eq(Visit(a, b, c, d), 4) Eq(Visit(a, c, move, b, d, Dep("Brunda", ORE, 1, 0)), 5) Eq(log[5].qty, 1) Eq(log[2].name, "Hrothgar")
+  Eq(Visit(c, b, d, Dep("Brunda", ORE, 1, 0), Dep("Brunda", ORE, 1, 0)), 6)
+  Eq(Visit(Dep("Mirelle", ORE, 9, 0), Dep("Mirelle", FLASK, 9, 0), Dep("Mirelle", SWORD, 9, 0), Dep("Brunda", ORE, 1, 0)), 10,
+    "too much went on, so these are all new")
+  -- the item's link comes in later
+  W.log = { Dep("Mirelle", FLASK, 1, 0) } W.log[1][3] = "" Visit(unpack(W.log)) Eq(log[11].link, "")
+  Visit(Dep("Mirelle", FLASK, 1, 0)) Eq(#log, 11) Eq(log[11].key, "30") Eq(log[11].link, W.Link(FLASK))
+end)
+
+-- what 1.0.2 saved when the game had changed a line: all of the answer again. lines = { kind, name, amount, hours ago }
+local function Again(log, ...)
+  for _, r in ipairs({ ... }) do log[#log + 1] = { kind = r[1], name = r[2], amount = r[3], t = W.now - r[4] * 3600 } end
+  for i = #log - 1, 1, -1 do log[i].t = math.min(log[i].t, log[i + 1].t) end
+end
+
+Test("gold that 1.0.2 has in the log twice counts once, and the saved log stays as it is", function()
+  local ns = Reset() local guild, you = ns.Guild(), "Tester Ashford"
+  local function Givers() return Places(ns.DiscordReport("leaderboard"), "BIGGEST GIVERS") end
+  ns.RecordPayment(5000) ns.RecordPayment(3000)
+  guild.log[1] = { { kind = "deposit", name = "Mirelle", key = "20", link = W.Link(SWORD), qty = 1, t = W.now } }
+  local mirelle, paid, brunda = { "deposit", "Mirelle", 900, 50 }, { "deposit", you, 5000, 40 }, { "deposit", "Brunda", 4500, 30 }
+  local took, more = { "withdraw", "Brunda", 100, 25 }, { "deposit", you, 3000, 20 }
+  Again(guild.moneyLog, mirelle, paid, { "repair", "Hrothgar", 70, 35 }, brunda, took, more)
+  Again(guild.moneyLog, paid, { "withdraw", "Hrothgar", 70, 35 }, brunda, took, more, { "repair", "Mirelle", 50, 9 })
+  Eq(Givers(), "1 Brunda 44s, 2 Mirelle 9s") Eq(#guild.moneyLog, 12)
+  local lines = ns.Lines(guild.moneyLog) Eq(#lines, 7) Eq(lines[#lines - 1].t, W.now - 20 * 3600)
+  local text = table.concat(ns.BuildExport(), "\n")
+  Eq(select(2, text:gsub("|Brunda|Deposited|0.4500", "")), 1) Eq(select(2, text:gsub("|Hrothgar|Repairs|0.0070", "")), 1)
+  -- and a third time
+  guild.moneyLog = { unpack(guild.moneyLog) }
+  Again(guild.moneyLog, { "withdraw", "Hrothgar", 70, 35 }, brunda, took, more, { "withdraw", "Mirelle", 50, 9 },
+    { "deposit", "Brunda", 600, 1 })
+  Eq(Givers(), "1 Brunda 50s, 2 Mirelle 9s") Eq(#guild.moneyLog, 18) Eq(#ns.Lines(guild.moneyLog), 8)
+  -- twice the same without all that is just somebody doing it twice
+  guild.moneyLog = {} for _ = 1, 2 do Again(guild.moneyLog, { "deposit", "Brunda", 300, 9 }, { "deposit", "Mirelle", 100, 9 }) end
+  Eq(Givers(), "1 Brunda 6s, 2 Mirelle 2s")
+end)
+
+Test("leaderboard: gold that's out and back in within the hour was only moved", function()
+  local ns = Reset() local guild = ns.Guild()
+  local function Givers(...)
+    guild.moneyLog = {} Again(guild.moneyLog, ...) return Places(ns.DiscordReport("leaderboard"), "BIGGEST GIVERS")
+  end
+  local gift = { "deposit", "Hrothgar", 200, 90 }
+  local function Out(amount, hours) return { "withdraw", "Hrothgar", amount, hours } end
+  local function In(amount, hours) return { "deposit", "Mirelle", amount, hours } end
+  Eq(Givers(gift, Out(5000, 9), In(5000, 8.2)), "1 Hrothgar 2s", "no gift, and nothing off Hrothgar's")
+  Eq(Givers(gift, Out(5000, 9), In(5000, 7.9)), "1 Mirelle 50s", "too long after")
+  Eq(Givers(gift, Out(5000, 9), In(4999, 8.9)), "1 Mirelle 49s 99c", "another amount")
+  Eq(Givers(gift, In(5000, 9), Out(5000, 8.9)), "1 Mirelle 50s", "first in, then out: that was given")
+  Eq(Givers(gift, Out(5000, 9), In(5000, 8.9), In(5000, 8.8)), "1 Mirelle 50s, 2 Hrothgar 2s", "only once")
+end)
+
+Test("leaderboard: gold the guild paid you isn't a gift while the log doesn't have it yet", function()
+  local ns = Reset() ns.RecordPayment(5000) W.Advance(60)
+  ns.Guild().moneyLog = { { kind = "deposit", name = "Tester Ashford", amount = 5000, t = W.now } } W.Advance(3600)
+  ns.RecordPayment(-400) Eq(Places(ns.DiscordReport("leaderboard"), "BIGGEST GIVERS"), "")
+  table.insert(ns.Guild().moneyLog, { kind = "withdraw", name = "Tester Ashford", amount = 400, t = W.now })
+  Eq(Places(ns.DiscordReport("leaderboard"), "BIGGEST GIVERS"), "")
+end)
+
+Test("one person is one row, with or without the surname", function()
+  Reset() W.surname = "Ashford" local ns = Load({}) local guild = ns.Guild()
+  local function Sold(donor, net) table.insert(ns.db.journal, { type = "Sale", side = "guild", guild = ns.GuildKey(),
+    name = "Copper Ore", donor = donor, qty = 1, gross = net, net = net, t = W.now, char = "Tester" }) end
+  local function Gave(name, amount) table.insert(guild.moneyLog, { kind = "deposit", name = name, amount = amount, t = W.now }) end
+  for name, net in pairs({ Tester = 100, ["Tester Ashford"] = 200, Mirelle = 30, ["mirelle dawn"] = 40, Brunda = 5 }) do Sold(name, net) end
+  Gave("Mirelle Dawn", 1000) Gave("Brunda Fell", 500) Gave("Brunda Moss", 400)
+  local text = ns.DiscordReport("leaderboard")
+  Eq(Places(text, "MONEY MAKERS"), "1 Tester Ashford 3s, 2 Mirelle Dawn 70c, 3 Brunda 5c")
+  Eq(Places(text, "BIGGEST GIVERS"), "1 Mirelle Dawn 10s 70c, 2 Brunda Fell 5s, 3 Brunda Moss 4s, 4 Tester Ashford 3s, 5 Brunda 5c",
+    "which Brunda?")
+  Eq(ns.DiscordReport("all"):match("BIG UPS TO\n(.-)\n="):gsub("  +", " "),
+    "* Tester Ashford 3s\n* Mirelle Dawn 70c\n* Brunda 5c")
+  table.insert(guild.lots, { id = 1, key = "10", link = W.Link(ORE), name = "Copper Ore", t = W.now, donor = "Tester", taken = 1,
+    hand = 0, listed = 0, sold = 1, returned = 0, vendored = 0, gross = 100, cut = 0, fees = 0, tries = 1, vendor = 5 })
+  text = table.concat(ns.BuildExport(), "\n") Eq(select(2, text:gsub("|Tester Ashford\n", "")), 1) assert(not text:find("|Tester\n"))
+  Eq(select(2, ns.SheetText("guild"):gsub("\tTester Ashford\t", "")), 2) assert(not text:find("|Tester||Tester|", 1, true))
+  -- somebody else with your first name doesn't change who you are. new donations have all of it
+  Gave("Tester Moss", 900) Eq(Places(ns.DiscordReport("leaderboard"), "MONEY MAKERS"), "1 Tester Ashford 3s, 2 Mirelle Dawn 70c, 3 Brunda 5c")
+  W.bags = { { id = SWORD, qty = 1 } } ns.Donate(ns.BagList()[1]) Eq(ns.db.journal[#ns.db.journal].donor, "Tester Ashford")
+end)
+
 Test("the last 24, 48 and 72 hours count back from now, not from midnight", function()
   local ns = Reset() ns.Guild()
   for i, hours in ipairs({ 23, 25, 47, 49, 71, 73 }) do table.insert(ns.db.journal, { type = "Sale", side = "guild",

@@ -271,7 +271,7 @@ function ns.Donate(row)
   for _, now in ipairs(ns.BagList()) do
     if now.key == row.key and not now.guilds then
       local qty = math.min(now.qty, row.qty)
-      ns.AddLot(row.link, qty, ns.Maker(row.link) or ns.Me())
+      ns.AddLot(row.link, qty, ns.Maker(row.link) or ns.Character().full)
       ns.Print("Donated %d x %s. It's in To sell now, the guild gets the gold.", qty, ns.Label(row.link))
     end
   end
