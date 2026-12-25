@@ -1,26 +1,54 @@
 name: curseforge
+run-name: curseforge ${{ inputs.tag }}
+
 on:
+  # from release.yml
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+    secrets:
+      CF_API_KEY:
+        required: true
+  # by hand, when that failed
   workflow_dispatch:
     inputs:
       tag:
-        description: the tag to upload, like v0.9.0
+        description: the tag that failed, like v1.2.3
         required: true
 
 permissions:
   contents: read
+  statuses: write
 
 jobs:
-  test:
-    uses: ./.github/workflows/test.yml
-
   upload:
-    needs: test
     runs-on: ubuntu-latest
+    concurrency: curseforge-${{ inputs.tag }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: refs/tags/${{ inputs.tag }}
           fetch-depth: 0
+      # the last step leaves a status on the commit. a release goes up if there's none yet, by hand only if it failed
+      - name: never twice
+        id: check
+        run: |
+          state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$(git rev-parse HEAD)/status" \
+            --jq '.statuses[] | select(.context == "curseforge " + env.TAG) | .state')
+          case "$GITHUB_EVENT_NAME $state" in
+            "push " | *" failure") ;;
+            *) echo "::error::$TAG has no failed upload, not sending it again"; exit 1 ;;
+          esac
+      # without a key the packager skips curseforge and says all is fine
+      - name: is there a key
+        run: test -n "$CF_API_KEY"
+        env:
+          CF_API_KEY: ${{ secrets.CF_API_KEY }}
       - name: just the addon, without the windows helper
         run: sh .github/curseforge.sh
       - uses: BigWigsMods/packager@v2
@@ -29,3 +57,8 @@ jobs:
           args: -p ${{ vars.CF_PROJECT_ID }}
         env:
           CF_API_KEY: ${{ secrets.CF_API_KEY }}
+      - name: remember how it went
+        if: always() && steps.check.outcome == 'success'
+        run: gh api "repos/$GITHUB_REPOSITORY/statuses/$(git rev-parse HEAD)" -f context="curseforge $TAG" -f state="$STATE"
+        env:
+          STATE: ${{ job.status == 'success' && 'success' || 'failure' }}

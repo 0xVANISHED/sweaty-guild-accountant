@@ -23,3 +23,14 @@ jobs:
           pandoc: false
         env:
           GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}
+
+  curseforge:
+    needs: release
+    permissions:
+      contents: read
+      statuses: write
+    uses: ./.github/workflows/curseforge.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets:
+      CF_API_KEY: ${{ secrets.CF_API_KEY }}
