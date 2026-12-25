@@ -33,6 +33,8 @@ What it does:
 
 - shows what each bank tab is worth, also the ones you can't take from
 
+- does the same for your own bank, on a page of its own. sell it for the guild or for yourself
+
 - shows the last known bank inventory when you're somewhere else. nice to have last know bank inventory!!
 
 How you use it:
@@ -90,13 +92,13 @@ Want something in a fixed spot? Pick a label next to the picture and paint squar
 
 **Reserved** squares are for what the guild keeps: never sold, never sorted, and taking something out of one by hand doesn't put it on **Selling**. What was in a square before you reserved it still gets sorted out. New deposits fill up from the left, so the right side works best.
 
-**Guild bank** shows what's in the bank and what it's worth. The bank tabs hang on the right side of the window, also the ones you can't take from. The one you pick counts for **Sort bank** too. **All** has everything. What's gray there is only to look at: protected, reserved or locked for your rank. **Vendor** also says how much less that is than the auction house, after the cut. Click it to sort by that. **Advice** says what to do with it. **Vendor it!** pays the same or more than an auction. **Vendor...?** is a close call: nearly as much, right away.
+**Guild bank** shows what's in the bank and what it's worth. The bank tabs hang on the right side of the window, also the ones you can't take from. The one you pick counts for **Sort bank** too. **All** has everything. What's gray there is only to look at: protected, reserved or locked for your rank. **Auction house** is what the whole row realistically brings there, after the cut. Hover a row for the price of one, and where that's from. **Vendor** also says how much less that is. Click it to sort by that. **Advice** says what to do with it. **Vendor it!** pays the same or more than an auction. **Vendor...?** is a close call: nearly as much, right away.
 
 **Report > Leaderboard** ranks whose items made the most, and who gave the most in all: sold or not, gold too.
 
-Away from the bank, **Guild bank** and **Sort bank** show the last known inventory, in a big orange border. Open the guild bank to update it.
+Away from the bank, **Guild bank** and **Sort bank** show the last known inventory, with an orange banner on top. Open the guild bank to update it.
 
-**Selling** opens on what's still to sell, with the same **Vendor** and **Advice** as the guild bank. **Status** says where it is: in your bags, in your own bank, or probably in the mail. Time left and sell chance are under **Listed**. **Profit** is there once something lost a deposit: what's left after the cut and every deposit it lost so far. **Auction it** on a row shows you the price before you post it, **Vendor it** sells it to a vendor.
+**Selling** opens on what's still to sell, with the same **Auction house**, **Vendor** and **Advice** as the guild bank. **Status** says where it is: in your bags, in your own bank, or probably in the mail. Time left and sell chance are under **Listed**. **Profit** is there once something lost a deposit: what's left after the cut and every deposit it lost so far. **Auction it** on a row shows you the price before you post it, **Vendor it** sells it to a vendor.
 
 Undercut auctions say by how much, in color:
 
@@ -111,7 +113,9 @@ Undercut auctions say by how much, in color:
 
 **Advice** says **Relist**, **Wait** or **Cancel and vendor it**, or nothing when it's fine. Hover for the reason. "Check for undercuts" looks again. **Cancel** shows what you lose, then takes three steps: cancel, get it from the mail, then post it at the new price or vendor it. The item goes back on **To sell**. Untick it to keep it, or **Untrack** to take it off the list. Not the guild's? **Not a guild item** takes it out of the books.
 
-Got something of your own to sell? **Selling > My stuff** works just like **To sell**: same columns, tick box and buttons. It says **Mine**, and the guild's ledger, report and leaderboard leave it out. Tick it and it's on **To sell** too, for **Sell all queued**. If you took it out of the guild bank, it asks first. **Donate** gives it to the guild instead: it goes in the guild's ledger and on **To sell**, with you as the donor.
+Got something of your own to sell? **Selling > My bag** works just like **To sell**: same columns, tick box and buttons. It says **Mine**, and the guild's ledger, report and leaderboard leave it out. Tick it and it's on **To sell** too, for **Sell all queued**. If you took it out of the guild bank, it asks first. **Donate** gives it to the guild instead: it goes in the guild's ledger and on **To sell**, with you as the donor.
+
+**My bank** shows what's in your own bank, with the same **Auction house**, **Vendor** and **Advice**. There are two ways to sell it. **Sell for guild** is a gift: it goes in the guild's ledger, with you as the donor. **Sell for myself** stays out of it, and the money is yours. Both take a stack to your bags and put it on **To sell**, shift-click takes all of it. Somewhere else you see what was in your bank last time. Without a guild you can still sell for yourself.
 
 Bait (a few units listed cheap, so you match them) is skipped when pricing. So is a huge markup on something vendors always have: it says **Bait AH Pricing** instead of a price. Turn that off in the settings. All these limits are there too.
 
@@ -123,7 +127,7 @@ Leave a guild and its books stay: sales still on the way get booked there, and i
 
 Every guild has a backup too. With the helper from the GitHub version you get one after you log out, in `Documents\Sweaty Guild Accountant\<guild>\Backups`. Without it, use **Copy backup** and keep the text somewhere. **Restore / add guild data** puts it back: paste the text, and it tells you what goes away before it does anything. **Undo restore** works for two weeks. Somebody else takes over the books? Send them the backup, with the gold and the items. There's nothing of your own in it. It's a handover: two people can't work in the same books.
 
-The window opens by itself at the guild bank and the auction house. Under **Auto-open** in the settings you can turn that off, or turn it on for your own bank and vendors. Each one can open on its own page and filter, like **Selling: Listed** at the auction house. You can pick one for when you open it yourself too.
+The window opens by itself at the guild bank and the auction house. Under **Auto-open** in the settings you can turn that off, or turn it on for your own bank and vendors. Each one can open on its own page and filter, like **Selling: Listed** at the auction house. Your own bank opens on **My bank**. You can pick one for when you open it yourself too.
 
 | command | |
 |---|---|
@@ -131,7 +135,7 @@ The window opens by itself at the guild bank and the auction house. Under **Auto
 | `/sweaty report today\|24h\|48h\|72h\|week\|all\|leaderboard` | Discord report |
 | `/sweaty tag [item] 20` | sell something already in your bags |
 | `/sweaty donor [item] Name` | set who donated it |
-| `/sweaty paid 12.5` | gold you paid in by hand |
+| `/sweaty paid 12.5` | gold you paid in by hand. `-12.5` for gold you took out, or to undo a typo |
 | `/sweaty undercut 5` | percent below the lowest price. default 0, that matches it. the most it takes off is in the settings |
 | `/sweaty settings` | also under Options > AddOns |
 | `/sweaty minimap` | show or hide the minimap button |
@@ -163,14 +167,17 @@ What's best to sell:
 
 - vendor stuff first, that's quick and sure money
 - then little use to the guild and good money. use is 1 to 5, and each point counts as much as four times the money
-- good money is the price after the cut times the chance that it sells, plus what a vendor pays if it doesn't
+- good money is the realistic price after the cut times the chance that it sells, plus what a vendor pays if it doesn't
 - three full stacks in the bank make it one point less useful. gear gets more useful the more members near its level can wear it
 - the usual price is the median of the last 14 days, and needs 3 of them. until then it's TSM's, if you have it: the lower one of its market value and its historical price. 30% below that: wait
 - crates and writs that are cheap to fill go up, expensive ones go down
+- on **My bank** only the money counts, not what the guild could use, and nothing is **Reserve**
 
 Prices, bait and undercuts:
 
-- the most relevant price is the first one of these that you have:
+- one realistic price, everywhere: the cheapest one that's up, unless that's more than it usually goes for. then it's the usual price, or TSM's average of real sales if that's higher. nobody has it up? then it's the usual one
+- that's only what we expect to get. what you post it for goes by the lowest price that's up
+- the cheapest one is the first one of these that you have:
   1. your own search from the last hour
   2. today's Auctionator scan
   3. Blizzard's hourly data
@@ -235,7 +242,7 @@ The game saves the keys as plain text in `WTF\Account\<you>\SavedVariables\Sweat
 | file | |
 |---|---|
 | `Ledger.lua` | the accounting |
-| `Bank.lua` | guild bank, its logs, donors |
+| `Bank.lua` | guild bank, its logs, donors, your own bank |
 | `Sort.lua` | sorting a bank tab |
 | `Auctions.lua` | your auctions, undercuts, mail, vendoring |
 | `Sell.lua` | posting, the Selling page's list |

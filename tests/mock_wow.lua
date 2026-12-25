@@ -59,6 +59,7 @@ local function Widget(kind)
   function m:GetTop() return 0 end
   function m:SetText(t) self.text = t end
   function m:SetPoint(...) self.point = { ... } end
+  function m:SetParent(parent) self.parent = parent end
   function m:SetJustifyH(side) self.justify = side end
   function m:SetSize(w, h) self.w, self.h = w, h end
   function m:SetWidth(w) self.w = w end
@@ -169,6 +170,9 @@ C_Item = {
   GetItemCount = function(link, withBank)
     local n, id = 0, tonumber(link:match("item:(%d+)"))
     for _, s in pairs(W.bags) do if s.id == id then n = n + s.qty end end
+    for _, tab in pairs(withBank and W.ownTabs or {}) do
+      for _, s in pairs(tab) do if s.id == id then n = n + s.qty end end
+    end
     return n + (withBank and W.ownBank and W.ownBank[id] or 0)
   end,
   GetItemInfo = function(link)
@@ -189,11 +193,47 @@ C_Item = {
   GetItemLink = function(l) return W.Link(W.bags[l.slot].id) end,
   GetItemID = function(l) return W.bags[l.slot].id end,
 }
+-- your own bank: W.ownTabs = { [6] = { [slot] = item } }, tabs are bags with 10 slots. the game only shows what's in
+-- them while you're there
+W.ownOpen = false
+function W.OpenOwnBank() W.ownOpen = true W.Fire("BANKFRAME_OPENED") W.Advance(1) end
+function W.CloseOwnBank() W.ownOpen = false W.Fire("BANKFRAME_CLOSED") W.Advance(1) end
+C_Bank = { FetchPurchasedBankTabIDs = function(kind)
+  assert(kind == Enum.BankType.Character)
+  local ids = {} for id = 6, 14 do if W.ownTabs and W.ownTabs[id] then ids[#ids + 1] = id end end return ids
+end }
+local function Bag(bag)
+  if bag == 0 then return W.bags end
+  return bag >= 6 and W.ownOpen and W.ownTabs and W.ownTabs[bag] or {}
+end
 C_Container = {
-  GetContainerNumSlots = function(bag) return bag == 0 and 30 or 0 end,
-  GetContainerItemInfo = function(_, slot)
-    local s = W.bags[slot]
-    return s and { hyperlink = W.Link(s.id, s.by), stackCount = s.qty, isBound = s.bound or false }
+  GetContainerNumSlots = function(bag)
+    return bag == 0 and 30 or bag >= 6 and W.ownTabs and W.ownTabs[bag] and 10 or 0
+  end,
+  GetContainerNumFreeSlots = function(bag)
+    if bag ~= 0 then return 0, 0 end
+    local free = 30 for _ in pairs(W.bags) do free = free - 1 end return free, 0
+  end,
+  GetContainerItemInfo = function(bag, slot)
+    local s = Bag(bag)[slot]
+    return s and { hyperlink = W.Link(s.id, s.by), stackCount = s.qty, isBound = s.bound or false, isLocked = s.locked }
+  end,
+  -- picks up with an empty hand, else puts down. it arrives a bit later, until then the slot looks empty
+  PickupContainerItem = function(bag, slot)
+    local c = W.cursor
+    if not c then
+      local s = Bag(bag)[slot]
+      if s and not s.locked then s.locked = true W.cursor = { bag = bag, slot = slot, item = s } end
+      return
+    end
+    assert(c.bag >= 6 and bag == 0 and not Bag(bag)[slot], "only from the bank to an empty slot")
+    W.cursor, W.grabs = nil, (W.grabs or 0) + 1
+    W.coming = W.coming or {} assert(not W.coming[slot], "two for one slot") W.coming[slot] = true
+    C_Timer.After(0.3, function()
+      W.coming[slot], c.item.locked = nil, nil
+      W.ownTabs[c.bag][c.slot], W.bags[slot] = nil, c.item
+      W.Fire("BAG_UPDATE_DELAYED")
+    end)
   end,
   UseContainerItem = function(_, slot) W.SellSlot(slot) end,
   SplitContainerItem = function(_, slot, n) W.cursor = { slot = slot, qty = n } end,
@@ -493,10 +533,10 @@ C_AuctionHouse = {
 -- mail. newest first, like the game
 AUCTION_EXPIRED_MAIL_SUBJECT, AUCTION_REMOVED_MAIL_SUBJECT = "Auction expired: %s", "Auction cancelled: %s"
 ATTACHMENTS_MAX_RECEIVE = 16
+-- the game's invoice says how many, also for one. qty = nil is a mail that doesn't
 function W.SaleMail(name, qty, gross, cut, refund)
   table.insert(W.inbox, 1, { subject = "Auction successful: " .. name, expires = W.now + 30 * 86400,
-    money = gross - cut + refund, invoice = { "seller", name, "Buyer", gross, gross, refund, cut, 0, 0, 0, qty > 1
-      and qty or nil } })
+    money = gross - cut + refund, invoice = { "seller", name, "Buyer", gross, gross, refund, cut, 0, 0, 0, qty } })
 end
 function W.PendingMail(name, gross, cut, refund)
   table.insert(W.inbox, 1, { subject = "Sale pending: " .. name, expires = W.now + 30 * 86400,
@@ -528,6 +568,7 @@ end
 GetInboxItem = function(i, slot) local m = W.inbox[i] if m.item and slot == 1 then return m.item[1], 1, nil,
   m.item[2] end end
 UnitFactionGroup = function() return W.faction or "Horde" end
+Enum.BankType = { Character = 0, Guild = 1, Account = 2 }
 Enum.GameRule = { HardcoreRuleset = 10, PvPRuleset = 213, RPRuleset = 214 }
 C_GameRules = { IsGameRuleActive = function(rule) return (W.rules or { [213] = true, [214] = true })[rule]
   or false end }

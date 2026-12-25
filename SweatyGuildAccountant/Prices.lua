@@ -332,7 +332,7 @@ local function UsualTSM(key)
   return weeks and months and math.min(weeks, months) or weeks or months
 end
 
--- returns the price and how many days it's based on. until we have enough days it's TSM's, the third result says so
+-- returns the price and how many days it's based on. until we have enough days it's TSM's
 function ns.PriceUsual(link)
   Record(link)
   local key = ns.ItemKey(link)
@@ -342,7 +342,7 @@ function ns.PriceUsual(link)
     if day > today - MAX_DAYS and not ns.VendorBait(key, price) then prices[#prices + 1] = price end
   end
   local tsm = (#prices < MIN_DAYS or ns.db.settings.prices == "tsm") and UsualTSM(key)
-  if tsm and not ns.VendorBait(key, tsm) then return tsm, MAX_DAYS, "TSM" end
+  if tsm and not ns.VendorBait(key, tsm) then return tsm, MAX_DAYS end
   if #prices == 0 then return nil, 0 end
   table.sort(prices)
   local mid = math.floor((#prices + 1) / 2)
@@ -358,19 +358,34 @@ function ns.NormalPrice(link)
   return normal and market and market.price and math.min(normal, market.price) or ns.VendorAsks(key)
 end
 
--- all of it per unit. usual needs a few days of history, normal is only good for a warning. bait = see ns.VendorBait
+-- what one realistically brings, and why. nobody pays more than the cheapest one that's up, and not much more than it
+-- usually goes for either. the usual price can be from a cheap week, so TSM's average of real sales counts too
+local function Realistic(key, now, from, usual)
+  local sales = key and key:find("^%d+$") and TSM("DBRegionSaleAvg", key)
+  if not sales or ns.VendorBait(key, sales) then sales = nil end
+  if not now then return usual or sales, "What it usually goes for." end
+  local goes, says = usual, "usually goes for this"
+  if (sales or 0) > (usual or 0) then goes, says = sales, "sells for this on average (TSM)" end
+  if not goes or now <= goes then return now, ("The cheapest one that's up (%s)."):format(from) end
+  return goes, ("The cheapest one is up for %s, but it %s."):format(ns.Coins(now), says)
+end
+
+-- all of it per unit. real is what counts everywhere, except for the price you post at. usual needs a few days of
+-- history, normal is only good for a warning. bait = see ns.VendorBait
 function ns.Worth(link)
+  local key = ns.ItemKey(link)
   local now, age, from, bait = ns.PriceNow(link)
-  local asks = ns.VendorAsks(ns.ItemKey(link))
+  local asks = ns.VendorAsks(key)
   from = from and ns.PriceFrom(from, age)
   if ns.VendorOnly(link) then
     return { vendorOnly = true, bait = bait, from = from, normal = asks, days = 0, vendor = ns.VendorPrice(link) }
   end
-  local normal, days, usualFrom = ns.PriceUsual(link)
+  local normal, days = ns.PriceUsual(link)
+  local usual, real, why = days >= MIN_DAYS and normal or nil, nil, nil
+  if not bait then real, why = Realistic(key, now, from, usual) end
   return {
-    now = now, bait = bait, from = from, afterCut = now and math.floor(now * (1 - ns.Cut())),
-    usual = days >= MIN_DAYS and normal or nil, usualFrom = usualFrom, normal = normal or asks, days = days,
-    vendor = ns.VendorPrice(link),
+    now = now, bait = bait, from = from, usual = usual, normal = normal or asks, days = days,
+    real = real, why = why, afterCut = real and math.floor(real * (1 - ns.Cut())), vendor = ns.VendorPrice(link),
   }
 end
 
@@ -712,11 +727,10 @@ function ns.Rate(link, bankQty)
   return score, why
 end
 
--- does a vendor pay more? goes by the last look at the auction house, or else by the price we have
+-- does a vendor pay more? by the last look at the auction house, or by the price we have
 local function ForVendor(key, worth)
-  local yes = ns.VendorPaysMore(key)
-  if worth.vendorOnly or yes ~= nil then return worth.vendorOnly or yes end
-  return worth.afterCut and worth.vendor > 0 and worth.vendor >= worth.afterCut
+  return worth.vendorOnly or ns.VendorPaysMore(key)
+    or worth.afterCut and worth.vendor > 0 and worth.vendor >= worth.afterCut
 end
 
 -- what to do with an item: { key, worth, raid = the guild needs it, less = see Judge in UI.lua }
@@ -724,8 +738,8 @@ function ns.Advice(item)
   local worth = item.worth
   if item.raid then return "Reserve" end
   if ForVendor(item.key, worth) then return "Vendor it!" end
-  if not worth.now then return "No price" end
-  if worth.usual and worth.now < worth.usual * 0.7 then return "Wait" end
+  if not worth.real then return "No price" end
+  if worth.now and worth.usual and worth.now < worth.usual * 0.7 then return "Wait" end
   if worth.vendor > 0 and (item.less or -100) >= -ns.db.settings.limits.vendor then return "Vendor...?" end
   return "Auction it"
 end
@@ -1065,7 +1079,7 @@ local function Likely(item)
   if item.protected or not item.score or item.raid then return nil end
   local vendor = worth.vendor * qty
   if item.advice ~= "Vendor it!" and (worth.afterCut or 0) > worth.vendor then
-    local net, deposit, odds = Listing(item.key, ns.Stackable(item.link), false, worth.now, qty, worth.vendor)
+    local net, deposit, odds = Listing(item.key, ns.Stackable(item.link), false, worth.real, qty, worth.vendor)
     local likely = odds.chance * net + (1 - odds.chance) * (vendor - deposit)
     local known = Speed(item.key, false) or HoursToSell(item.key, false)
     if likely > vendor then return likely, known and odds.chance end

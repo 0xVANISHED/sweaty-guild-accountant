@@ -126,7 +126,7 @@ end
 -- on the auction house, or at a vendor if that's more
 local function Worth(link)
   local worth = ns.Worth(link)
-  return math.max(worth.now or 0, worth.vendor)
+  return math.max(worth.real or 0, worth.vendor)
 end
 
 -- what every tab you can see is worth. { { name, value } }, total
@@ -514,16 +514,30 @@ function ns.BackupText(guildKey)
     for id in pairs(list) do if id:find("^mine:") then list[id] = nil end end
   end
   for char in pairs(ns.MembersOf(guildKey)) do backup.chars[char] = ns.db.chars[char].full end
-  local sales = {}
+  -- the mail that's booked goes along, so it isn't booked again: sales by item and gold, and what came back of an
+  -- item the guild sold. up to 1.0.4 the rows of one mail didn't say what it sold for, but they have the same time
+  local sales, mails, names = {}, {}, {}
   for _, r in ipairs(ns.db.journal) do
-    if r.guild == guildKey then
-      table.insert(backup.journal, r)
-      if r.type == "Sale" then sales[table.concat({ r.char, "sale", r.name, r.qty, r.gross }, "|")] = true end
+    if r.guild == guildKey then table.insert(backup.journal, r) end
+    if r.type == "Sale" then
+      local id = table.concat({ r.char, r.name, r.t }, "|")
+      mails[id] = mails[id] or { r.char, "sale", r.name, 0 }
+      mails[id][4], mails[id].guilds = mails[id][4] + r.gross, mails[id].guilds or r.guild == guildKey
+      if r.guild == guildKey then sales[table.concat({ r.char, "sale", r.name, r.mail or r.gross }, "|")] = true end
     end
   end
+  for _, mail in pairs(mails) do if mail.guilds then sales[table.concat(mail, "|")] = true end end
+  for _, list in ipairs({ backup.books.lots, backup.books.struck }) do
+    for _, lot in ipairs(list) do names[lot.name] = true end
+  end
   for _, a in ipairs(ns.db.auctions) do if a.guild == guildKey then table.insert(backup.auctions, a) end end
-  for _, seen in ipairs(ns.db.seenMail) do -- so those aren't booked again
-    if sales[seen.print:match("^(.*)|[^|]*|[^|]*$")] then table.insert(backup.seenMail, seen) end
+  for _, seen in ipairs(ns.db.seenMail) do
+    local char, name, gross = seen.print:match("^([^|]*)|sale|(.*)|[^|]*|([^|]*)|[^|]*|[^|]*$")
+    local back = seen.print:match("^[^|]*|back|.-: (.+)$")
+    back = back and back:gsub("%s*%(%d+%)$", "") -- a stack's has how many
+    if char and sales[table.concat({ char, "sale", name, gross }, "|")] or names[back] then
+      table.insert(backup.seenMail, seen)
+    end
   end
   local C = C_EncodingUtil
   return BACKUP .. C.EncodeBase64(C.CompressString(C.SerializeCBOR(backup)))

@@ -22,7 +22,7 @@ local defaults = {
       likely = 70, maybe = 30, vendor = 20,
     },
     autoOpen = { guildBank = true, bank = false, auctionHouse = true, vendor = false },
-    openOn = { guildBank = "bank:All", bank = "sell:To sell", auctionHouse = "sell:To sell", vendor = "sell:To sell",
+    openOn = { guildBank = "bank:All", bank = "mybank:All", auctionHouse = "sell:To sell", vendor = "sell:To sell",
       byHand = "none" },
     minimap = { hide = false }, -- and minimapPos once you drag it
     daylight = true,
@@ -40,7 +40,7 @@ local guildDefaults = {
   -- sortOrder = the groups on the Sort bank page, once you move one
 }
 
-local charDefaults = { mine = {}, has = {}, mail = {} } -- see Ledger.lua
+local charDefaults = { mine = {}, has = {}, mail = {}, hold = {}, relist = {} } -- see Ledger.lua. bank = see Bank.lua
 
 local function ApplyDefaults(target, source)
   for k, v in pairs(source) do
@@ -213,9 +213,9 @@ function ns.Find(list, id)
   for i, entry in ipairs(list) do if entry.id == id then return entry, i end end
 end
 
--- fn(info, bag, slot, key) for every item in your bags
-function ns.EachBagItem(fn)
-  for bag = 0, 5 do
+-- fn(info, bag, slot, key) for every item in these bags
+function ns.EachItem(bags, fn)
+  for _, bag in ipairs(bags) do
     for slot = 1, C_Container.GetContainerNumSlots(bag) or 0 do
       local info = C_Container.GetContainerItemInfo(bag, slot)
       local key = info and ns.ItemKey(info.hyperlink)
@@ -223,6 +223,8 @@ function ns.EachBagItem(fn)
     end
   end
 end
+local BAGS = { 0, 1, 2, 3, 4, 5 }
+function ns.EachBagItem(fn) ns.EachItem(BAGS, fn) end
 
 StaticPopupDialogs.SWEATYGUILDACCOUNTANT = {
   text = "%s", button1 = YES, button2 = NO, timeout = 0, whileDead = 1, hideOnEscape = 1, preferredIndex = 3,
@@ -307,25 +309,26 @@ local PLAIN = { "%dg", "%ds", "%dc" }
 local COINS = {
   "|cffffd100%d|r|A:coin-gold:12:12|a", "|cffc7c7cf%d|r|A:coin-silver:12:12|a", "|cffeda55f%d|r|A:coin-copper:12:12|a",
 }
-local function Split(copper, coins) -- gold, silver, copper. "" for one it doesn't have
+-- gold, silver, copper. "" for one it doesn't have. zeros = also a 0 for what's missing after the first one
+local function Split(copper, coins, zeros)
   copper = math.floor((copper or 0) + 0.5)
   local sign = copper < 0 and "-" or ""
   copper = math.abs(copper)
   local g, s, c = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
   local parts = { "", "", "" }
   if g > 0 then parts[1], sign = sign .. coins[1]:format(g), "" end
-  if s > 0 then parts[2], sign = sign .. coins[2]:format(s), "" end
-  if c > 0 and g < 100 or g + s == 0 then parts[3] = sign .. coins[3]:format(c) end
+  if s > 0 or zeros and g > 0 then parts[2], sign = sign .. coins[2]:format(s), "" end
+  if zeros or c > 0 and g < 100 or g + s == 0 then parts[3] = sign .. coins[3]:format(c) end
   return unpack(parts)
 end
-local function Format(copper, coins)
+local function Join(...)
   local parts = {}
-  for _, part in ipairs({ Split(copper, coins) }) do if part ~= "" then parts[#parts + 1] = part end end
+  for _, part in ipairs({ ... }) do if part ~= "" then parts[#parts + 1] = part end end
   return table.concat(parts, " ")
 end
-function ns.Money(copper) return Format(copper, PLAIN) end -- for reports, those get pasted elsewhere
-function ns.Coins(copper) return Format(copper, COINS) end -- for everything in the game
-function ns.SplitCoins(copper) return Split(copper, COINS) end
+function ns.SplitCoins(copper) return Split(copper, COINS, true) end
+function ns.Coins(copper) return Join(ns.SplitCoins(copper)) end -- for everything in the game
+function ns.Money(copper) return Join(Split(copper, PLAIN)) end -- for reports, those get pasted elsewhere
 
 -- "Hrothgar-RPPvP" -> "Hrothgar"
 function ns.ShortName(name) return name and (name:match("^[^%-]+")) or nil end
@@ -409,7 +412,8 @@ ns.On("ADDON_LOADED", function(name)
   ns.db.version = defaults.version
   local openOn = ns.db.settings.openOn
   for place, page in pairs(openOn) do
-    if page == "sell:My bags" then openOn[place] = "sell:My stuff" end -- its name before 1.0.2
+    -- its names up to 1.0.1 and 1.0.4
+    if page == "sell:My bags" or page == "sell:My stuff" then openOn[place] = "sell:My bag" end
   end
   for key, was in pairs(ns.db.undo) do if was.t < time() - KEEP_BACKUP then ns.db.undo[key] = nil end end
   for _, guild in pairs(ns.db.guilds) do ApplyDefaults(guild, guildDefaults) end
@@ -450,7 +454,7 @@ end
 
 function commands.paid(rest)
   local gold = tonumber(rest)
-  if not gold or gold <= 0 then ns.Print("Usage: /sweaty paid 12.5") return end
+  if not gold or gold == 0 then ns.Print("Usage: /sweaty paid 12.5, or -12.5 for gold you took out") return end
   ns.RecordPayment(math.floor(gold * 10000 + 0.5))
 end
 

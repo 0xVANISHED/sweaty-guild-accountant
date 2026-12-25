@@ -388,9 +388,9 @@ end
 -- say it in chat too, once for each auction
 function ns.WarnUndercut()
   local guildKey, new = ns.GuildKey(), 0
-  for _, a in ipairs(guildKey and ns.db.auctions or {}) do
+  for _, a in ipairs(ns.db.auctions) do
     local stage, _, cheaper
-    if a.guild == guildKey or ns.MineLeft(a) > 0 then stage, _, cheaper = ns.AuctionStage(a) end
+    if guildKey and a.guild == guildKey or ns.MineLeft(a) > 0 then stage, _, cheaper = ns.AuctionStage(a) end
     if stage == "listed" then
       if Risky(cheaper) and not a.warned then new = new + 1 end
       a.warned = Risky(cheaper) or nil

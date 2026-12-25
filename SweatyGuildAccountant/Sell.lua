@@ -493,7 +493,7 @@ end
 
 local function AddInHand(rows, guild, guildKey, lost)
   local done, bags = {}, ns.BagCounts()
-  for _, first in ipairs(guild.lots) do
+  for _, first in ipairs(guild and guild.lots or {}) do
     local key = first.key
     local left = first.hand > 0 and not done[key] and ns.InHand(key) or 0
     if left > 0 then
@@ -596,13 +596,12 @@ end
 
 function ns.SellList()
   local guild, guildKey = ns.Guild()
-  if not guild then return {} end
-  local lots, stages, lost = {}, {}, ns.LostDeposits(guildKey)
-  for _, lot in ipairs(guild.lots) do lots[lot.id] = lot end
+  local lots, stages, lost = {}, {}, guild and ns.LostDeposits(guildKey) or {}
+  for _, lot in ipairs(guild and guild.lots or {}) do lots[lot.id] = lot end
   for _, stage in ipairs(STAGES) do stages[stage] = {} end
   AddInHand(stages.hand, guild, guildKey, lost)
   AddAuctions(stages, lots, guildKey, lost)
-  AddSold(stages, guildKey, lost)
+  if guild then AddSold(stages, guildKey, lost) end
 
   local list = {}
   for _, stage in ipairs(STAGES) do
@@ -625,7 +624,9 @@ local function OpenToSell(place)
     if row.stage == "hand" then ns.AutoOpen(place) return end
   end
 end
-ns.On("BANKFRAME_OPENED", function() OpenToSell("bank") end)
+ns.On("BANKFRAME_OPENED", function()
+  if ns.db.settings.openOn.bank:find("^mybank") then ns.AutoOpen("bank") else OpenToSell("bank") end
+end)
 ns.On("MERCHANT_SHOW", function() OpenToSell("vendor") end)
 
 ns.On("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", function(kind)
