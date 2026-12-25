@@ -1,4 +1,4 @@
-# grabs Blizzard's auction listings for your faction's house and the neutral one, compares them
+# grabs Blizzard's auction listings for every auction house your characters use, compares them
 # to the last copy to guess what sold, and leaves the result where the game can read it
 # (AddOns\SweatyGuildAccountant_Data\Data.lua). data (c) Blizzard Entertainment
 # your API keys come from the addon's settings, by way of the file the game saves when you
@@ -36,20 +36,28 @@ function Write-Log([string]$text) {
 function Write-Status([string]$text) {
   Write-Log $text
   $now = [long]([DateTime]::UtcNow - $epoch).TotalSeconds
-  Write-Lines $StatusFile @("SweatyGuildAccountantFeedStatus = { t = $now, text = `"$($text -replace '[\\"\r\n]', ' ')`" }")
+  Write-Lines $StatusFile @("SweatyGuildAccountantFeedStatus = { t = $now, text = `"$($text -replace '[\\"\r\n]', ' ')`" }",
+    "SweatyGuildAccountantBackups = { $($backups -join ', ') }")
 }
 
+# every WoW account has its own file. the keys come from the one you played last that has them, the houses from all
 function Read-Settings {
-  $file = Get-ChildItem -Path (Join-Path $WtfFolder 'Account') -Directory |
+  $files = Get-ChildItem -Path (Join-Path $WtfFolder 'Account') -Directory |
     ForEach-Object { Join-Path $_.FullName 'SavedVariables\SweatyGuildAccountant_Data.lua' } |
-    Where-Object { Test-Path $_ } | Get-Item | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-  $settings = @{ clientId = ''; secret = ''; faction = ''; neutral = ''; region = 'us' }
-  if ($file) {
+    Where-Object { Test-Path $_ } | Get-Item | Sort-Object LastWriteTime -Descending
+  $settings = @{}
+  $houses = foreach ($file in $files) {
+    $own = @{ clientId = ''; secret = ''; faction = ''; neutral = ''; region = 'us' }
     $text = [IO.File]::ReadAllText($file.FullName)
-    foreach ($name in @($settings.Keys)) {
-      if ($text -match "\[`"$name`"\]\s*=\s*`"?(\w+)`"?") { $settings[$name] = $Matches[1] }
+    foreach ($name in @($own.Keys)) {
+      if ($text -match "\[`"$name`"\]\s*=\s*`"?(\w+)`"?") { $own[$name] = $Matches[1] }
     }
+    if (-not $settings.clientId) { $settings = $own }
+    # older versions of the addon only saved the two of one character. it may not have been on since the update
+    $own.faction; $own.neutral
+    if ($text -match '\["houses"\]\s*=\s*"([\d ]+)"') { $Matches[1] -split ' ' }
   }
+  $settings.houses = @($houses | Where-Object { $_ } | Sort-Object -Unique)
   $settings
 }
 
@@ -165,14 +173,26 @@ function Read-Snapshot([string]$path) {
   $snapshot
 }
 
+# there used to be two houses, called faction and neutral. now it's their numbers: faction-items is 124-items
+function Rename-Feed([string]$feed, $settings) {
+  $side, $kind = $feed -split '-'
+  if ($side -in 'faction', 'neutral' -and $settings.$side) { "$($settings.$side)-$kind" } else { $feed }
+}
+function Rename-Snapshots($settings) {
+  foreach ($file in Get-ChildItem -Path $StateFolder -Filter '*-*.tsv') {
+    $target = Join-Path $StateFolder "$(Rename-Feed $file.BaseName $settings).tsv"
+    if ($target -ne $file.FullName) { Move-Item -LiteralPath $file.FullName -Destination $target -Force }
+  }
+}
+
 # sales.tsv holds one line per day, feed and item: day, feed, item, units sold.
 # item "*" is the number of minutes watched that day
-function Read-Sales([string]$path, [long]$today) {
+function Read-Sales([string]$path, [long]$today, $settings) {
   $sales = @{}
   if (Test-Path $path) {
     foreach ($line in [IO.File]::ReadAllLines($path)) {
       $f = $line.Split("`t")
-      if ([long]$f[0] -gt $today - $KeepDays) { $sales["$($f[0])`t$($f[1])`t$($f[2])"] = [long]$f[3] }
+      if ([long]$f[0] -gt $today - $KeepDays) { $sales["$($f[0])`t$(Rename-Feed $f[1] $settings)`t$($f[2])"] = [long]$f[3] }
     }
   }
   $sales
@@ -184,7 +204,7 @@ function Update-Data {
     Write-Status "No keys yet. Enter them in the addon's settings (the cog), then log out."
     return
   }
-  if (-not $settings.faction -or -not $settings.neutral) {
+  if (-not $settings.houses) {
     Write-Status "Which auction house? Pick your realm type in the addon's settings (the cog), then log out."
     return
   }
@@ -197,19 +217,22 @@ function Update-Data {
   }
   $salesFile = Join-Path $StateFolder 'sales.tsv'
   $today = [long][math]::Floor(([DateTime]::UtcNow - $epoch).TotalDays)
-  $sales = Read-Sales $salesFile $today
-  $newest = [long]0
+  Rename-Snapshots $settings
+  $sales = Read-Sales $salesFile $today $settings
   $changed = $false
   $failed = 0
-  $tables = @{ faction = @{}; neutral = @{} }
+  $tables = @{}
+  $times = @{}
 
-  foreach ($side in 'faction', 'neutral') {
+  foreach ($house in $settings.houses) {
+    $table = $tables[$house] = @{}
+    $times[$house] = [long]0
     foreach ($kind in 'items', 'commodities') {
-      $feed = "$side-$kind"
+      $feed = "$house-$kind"
       $file = Join-Path $StateFolder "$feed.tsv"
       $old = Read-Snapshot $file
       # Blizzard ignores the ruleset (the 1); the auction house number decides
-      $path = "1/auctions/$($settings.$side)"
+      $path = "1/auctions/$house"
       if ($kind -eq 'commodities') { $path += '/commodities' }
       $new = $null
       try { $new = Get-Listings $token $settings.region $path $old.time }
@@ -243,8 +266,7 @@ function Update-Data {
         Write-Log "${feed}: $($listings.Count) listings"
       }
 
-      if ($time -gt $newest) { $newest = $time }
-      $table = $tables[$side]
+      if ($time -gt $times[$house]) { $times[$house] = $time }
       foreach ($l in $listings.Values) {
         $row = $table[$l.key]
         if (-not $row) { $row = @{ price = $l.unit; listed = [long]0; sold = [long]0; feed = $feed }; $table[$l.key] = $row }
@@ -253,7 +275,7 @@ function Update-Data {
       }
     }
   }
-  if ($failed -eq 4) { Write-Status "Blizzard's auction data didn't answer. It will try again."; return }
+  if ($failed -eq 2 * $settings.houses.Count) { Write-Status "Blizzard's auction data didn't answer. It will try again."; return }
   if (-not $changed) { Write-Status 'No newer copy yet.'; return }
 
   $lines = New-Object System.Collections.Generic.List[string]
@@ -265,6 +287,7 @@ function Update-Data {
     $f = $k.Split("`t")
     if ($f[2] -eq '*') { $minutes[$f[1]] = [long]$minutes[$f[1]] + $sales[$k]; continue }
     $table = $tables[$f[1].Split('-')[0]]
+    if (-not $table) { continue }
     $row = $table[$f[2]]
     if (-not $row) { $row = @{ price = 0; listed = 0; sold = [long]0; feed = $f[1] }; $table[$f[2]] = $row }
     $row.sold += $sales[$k]
@@ -273,16 +296,22 @@ function Update-Data {
   # one string per item keeps the game's memory use low: price, listed, sold, minutes watched
   $out = New-Object System.Collections.Generic.List[string]
   $out.Add('-- written by Tools\auction-data.ps1. auction data (c) Blizzard Entertainment.')
-  $out.Add("SweatyGuildAccountantFeed = { version = 1, t = $newest,")
-  foreach ($side in 'faction', 'neutral') {
-    $out.Add("$side = {")
-    foreach ($key in $tables[$side].Keys) {
-      $r = $tables[$side][$key]
+  $out.Add('SweatyGuildAccountantFeed = { version = 2, houses = {')
+  foreach ($house in $settings.houses) {
+    $out.Add("[$house] = { t = $($times[$house]),")
+    foreach ($key in $tables[$house].Keys) {
+      $r = $tables[$house][$key]
       $out.Add("[`"$key`"]=`"$($r.price),$($r.listed),$($r.sold),$([long]$minutes[$r.feed])`",")
     }
     $out.Add('},')
   }
-  $out.Add('}')
+  $out.Add('} }')
+  if ($settings.faction) {
+    # until the game reloads, the older version of the addon looks here
+    $out.Add('local feed = SweatyGuildAccountantFeed')
+    $out.Add("feed.faction, feed.neutral = feed.houses[$($settings.faction)], feed.houses[$($settings.neutral)]")
+    $out.Add('feed.t = feed.faction and feed.faction.t')
+  }
   Write-Lines $DataFile $out
   Write-Status 'Fetched a newer copy.'
 }
@@ -298,13 +327,13 @@ if ($Remove) {
 }
 
 New-Item -ItemType Directory -Force -Path $StateFolder | Out-Null
+$backups = @()
+try { $backups = @(& (Join-Path $PSScriptRoot 'export-ledger.ps1') -Auto -WtfFolder $WtfFolder -MarkFile (Join-Path $StateFolder 'exported.txt')) }
+catch { Write-Log "Spreadsheets: $($_.Exception.Message)" }
 try { Update-Data }
 catch { Write-Status "Failed: $($_.Exception.Message)" }
 try { Copy-ToSpares }
 catch { Write-Log "Copies: $($_.Exception.Message)" }
-
-try { & (Join-Path $PSScriptRoot 'export-ledger.ps1') -Auto -WtfFolder $WtfFolder -MarkFile (Join-Path $StateFolder 'exported.txt') }
-catch { Write-Log "Spreadsheets: $($_.Exception.Message)" }
 
 if ($Setup) {
   # conhost --headless keeps a window from popping up over the game

@@ -1,5 +1,5 @@
-# makes spreadsheets and the discord reports out of the ledger the game saved
-#   -Auto  for the auction data helper: does nothing unless the game saved something newer
+# makes spreadsheets, the discord reports and backups out of the ledger the game saved
+#   -Auto  for the auction data helper: does nothing unless the game saved something newer. says how old the backups are
 # has to work with the powershell that comes with windows
 param(
   [string]$WtfFolder = (Join-Path $PSScriptRoot '..\..\..\..\WTF'),
@@ -10,6 +10,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 $utf8 = New-Object System.Text.UTF8Encoding($false)
+$epoch = New-Object DateTime(1970, 1, 1, 0, 0, 0, ([DateTimeKind]::Utc))
 
 function ConvertFrom-LuaString([string]$s) {
   [regex]::Replace($s, '\\(\d{1,3}|.)', {
@@ -18,8 +19,8 @@ function ConvertFrom-LuaString([string]$s) {
   })
 }
 
-# the export is a flat list of strings: "#book|file", "#sheet|name", then rows "a|b|c",
-# and "#text|file" followed by plain lines
+# the export is a flat list of strings: "#book|folder/file", "#sheet|name", then rows "a|b|c",
+# and "#text|folder/file" or "#backup|folder/file|time" followed by plain lines. the folder is the guild
 function Read-Books([string]$path) {
   $books = New-Object System.Collections.ArrayList
   $inExport = $false
@@ -31,9 +32,9 @@ function Read-Books([string]$path) {
     if ($line -notmatch '^\s*(?:\[\d+\]\s*=\s*)?"(.*)",?(\s*--.*)?$') { continue }
     $value = ConvertFrom-LuaString $Matches[1]
     $cells = @($value -split '\|')
-    if ($cells[0] -eq '#text') {
+    if ($cells[0] -in '#text', '#backup') {
       $text = New-Object System.Collections.ArrayList
-      [void]$books.Add(@{ file = $cells[1]; text = $text })
+      [void]$books.Add(@{ file = $cells[1]; text = $text; time = $cells[2] })
     } elseif ($cells[0] -eq '#book') {
       $text = $null
       $sheets = New-Object System.Collections.ArrayList
@@ -114,31 +115,49 @@ function Write-Workbook([string]$path, $sheets) {
   } finally { $zip.Dispose(); $stream.Dispose() }
 }
 
-$saved = Get-ChildItem -Path (Join-Path $WtfFolder 'Account') -Directory |
+# ["guild"] = when its newest backup was made
+function Get-BackupTimes {
+  foreach ($guild in Get-ChildItem -LiteralPath $OutFolder -Directory -ErrorAction SilentlyContinue) {
+    $folder = Join-Path $guild.FullName 'Backups'
+    $newest = if (Test-Path -LiteralPath $folder) { Get-ChildItem -LiteralPath $folder -Filter *.txt | Sort-Object LastWriteTimeUtc | Select-Object -Last 1 }
+    if ($newest) { "[`"$($guild.Name)`"] = $([long]($newest.LastWriteTimeUtc - $epoch).TotalSeconds)" }
+  }
+}
+
+# one for each WoW account
+$saved = @(Get-ChildItem -Path (Join-Path $WtfFolder 'Account') -Directory |
   ForEach-Object { Join-Path $_.FullName 'SavedVariables\SweatyGuildAccountant.lua' } |
-  Where-Object { Test-Path $_ } | Get-Item | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+  Where-Object { Test-Path $_ } | Get-Item | Sort-Object FullName)
 if (-not $saved) {
   if ($Auto) { return }
   Write-Host 'No saved ledger yet. Log in with the addon on, then log out, and run this again.'
   exit 1
 }
 $stamp = "$($saved.LastWriteTimeUtc.Ticks)"
-if ($Auto -and (Test-Path $MarkFile) -and [IO.File]::ReadAllText($MarkFile) -eq $stamp) { return }
-Write-Host "Ledger saved by the game on $($saved.LastWriteTime). It saves when you log out."
+if ($Auto -and (Test-Path $MarkFile) -and [IO.File]::ReadAllText($MarkFile) -eq $stamp) { Get-BackupTimes; return }
+Write-Host "Ledger saved by the game on $($saved.LastWriteTime -join ' and '). It saves when you log out."
 $complete = $true
+$written = @{}
 New-Item -ItemType Directory -Force -Path $OutFolder | Out-Null
-$books = Read-Books $saved.FullName
-foreach ($book in $books) {
+foreach ($book in $saved | ForEach-Object { Read-Books $_.FullName } | ForEach-Object { $_ }) {
   $extension = if ($book.text) { 'txt' } else { 'xlsx' }
-  $target = Join-Path $OutFolder "$($book.file -replace '[\\/:*?"<>|]', '_').$extension"
+  $target = $OutFolder
+  foreach ($part in $book.file -split '/') { $target = Join-Path $target ($part -replace '[\\:*?"<>|]', '_') }
+  # two accounts in the same guild have a ledger each
+  while ($written["$target.$extension"]) { $target += ' (other account)' }
+  $target += ".$extension"
+  $written[$target] = $true
   try {
+    New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
     if ($book.text) { [IO.File]::WriteAllText($target, ($book.text -join "`r`n"), $utf8) } else { Write-Workbook $target $book.sheets }
+    if ($book.time) { [IO.File]::SetLastWriteTimeUtc($target, $epoch.AddSeconds($book.time)) }
     Write-Host "Wrote $target"
   }
   catch [IO.IOException] { Write-Host "Couldn't write $target. Close it in Excel and run this again."; $complete = $false }
 }
 if ($Auto) {
   if ($complete) { [IO.File]::WriteAllText($MarkFile, $stamp) } # otherwise try again next time
+  Get-BackupTimes
   return
 }
 if ($env:OS -eq 'Windows_NT') { Invoke-Item $OutFolder }

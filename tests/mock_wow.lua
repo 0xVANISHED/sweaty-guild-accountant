@@ -19,7 +19,17 @@ hooksecurefunc = function(t, name, fn)
   local old = t[name]
   t[name] = function(...) local r = old(...) fn(...) return r end
 end
--- any widget: unknown methods do nothing, unknown parts are more widgets
+-- what the game's widgets can do and the tests don't look at. a call that isn't here isn't the game's
+local NOTHING = {}
+for name in ([[AddDoubleLine AddLine ClearAllPoints ClearFocus EnableMouse GetTextColor HighlightText IsMouseOver
+  RegisterForClicks RegisterForDrag SetAllPoints SetAutoFocus SetBackdrop SetClampRectInsets SetClampedToScreen
+  SetDesaturated SetFocus SetFont SetFontObject SetFrameLevel SetFrameStrata SetHighlightTexture SetHitRectInsets
+  SetHyperlink SetJustifyH SetMaxLetters SetMotionScriptsWhileDisabled SetMovable SetMultiLine SetNormalTexture
+  SetNumeric SetOwner SetScrollChild SetTextColor SetToplevel SetVertexColor SetWordWrap]]):gmatch("%a+") do
+  NOTHING[name] = function() end
+end
+
+-- any widget
 local function Widget(kind)
   local w = { scripts = {}, shown = true, text = "" }
   local m = {}
@@ -79,7 +89,7 @@ local function Widget(kind)
   end
   return setmetatable(w, { __index = function(_, k)
     if m[k] then return m[k] end
-    if k ~= "CharCount" and k:match("^%u%l+%u") or k == "GetPoint" or k == "Raise" then return function() end end
+    return NOTHING[k]
   end })
 end
 W.frames, W.texts, W.textures = {}, {}, {}
@@ -131,9 +141,11 @@ function W.Fire(event, ...)
   for _, w in ipairs(W.events[event] or {}) do w.scripts.OnEvent(w, event, ...) end
 end
 
-UnitName = function() return W.me or "Tester" end
-IsInGuild = function() return true end
-GetGuildInfo = function() return "Test Guild", "Officer", 1, nil end
+-- W.guild = false: not in one
+UnitName = function() return W.me or "Tester", W.surname end
+IsLoggedIn = function() return not W.loading end
+IsInGuild = function() return W.guild ~= false end
+GetGuildInfo = function() if W.guild ~= false then return W.guild or "Test Guild", "Officer", 1, nil end end
 GetRealZoneText = function() return "Orgrimmar" end
 GetMoney = function() return W.money end
 GetMaxLevelForPlayerExpansion = function() return 60 end
@@ -153,6 +165,11 @@ function W.Link(id, by)
 end
 local function Item(link) return W.items[tonumber(link) or tonumber(tostring(link):match("item:(%d+)"))] end
 C_Item = {
+  GetItemCount = function(link, withBank)
+    local n, id = 0, tonumber(link:match("item:(%d+)"))
+    for _, s in pairs(W.bags) do if s.id == id then n = n + s.qty end end
+    return n + (withBank and W.ownBank and W.ownBank[id] or 0)
+  end,
   GetItemInfo = function(link)
     assert(link, "Usage: GetItemInfo(item)")
     local i = Item(link)
@@ -222,10 +239,13 @@ BuybackItem = function(i)
     W.Fire("BAG_UPDATE_DELAYED")
   end)
 end
-YES, NO, ACCEPT, CANCEL = "Yes", "No", "Accept", "Cancel"
+YES, NO, ACCEPT, CANCEL, OKAY = "Yes", "No", "Accept", "Cancel", "Okay"
 StaticPopupDialogs = {}
 StaticPopup_Show = function(which, text, _, data) W.popup = { which = which, text = text, data = data } end
 StaticPopup_Hide = function(which) if W.popup and W.popup.which == which then W.popup = nil end end
+function W.Paste(text) local p = W.popup W.popup = nil
+  StaticPopupDialogs[p.which].OnAccept({ GetEditBox = function() return { GetText = function() return text end } end }, p.data)
+end
 function W.Accept() local p = W.popup W.popup = nil StaticPopupDialogs[p.which].OnAccept(nil, p.data) end
 MoneyInputFrame_GetCopper = function(f) return f.copper end
 MoneyInputFrame_SetCopper = function(f, c) f.copper = c f.changed() end
@@ -246,13 +266,13 @@ CreateSettingsListSectionHeaderInitializer = function(name) assert(type(name) ==
 CreateSettingsButtonInitializer = function(name, text, click, about,
   search) assert(search ~= nil) return Initializer({ name = text, click = click }) end
 local function Settable(kind) return function(category, setting, options, about)
-  local control = Initializer({ setting = setting, kind = kind, options = kind == "slider" and options or nil,
-    about = kind == "slider" and about or options })
+  if kind == "check" then options, about = nil, options end
+  local control = Initializer({ setting = setting, kind = kind, options = options, about = about })
   table.insert(category.list, control)
   return control
 end end
 Settings = {
-  VarType = { Boolean = "boolean", Number = "number" },
+  VarType = { Boolean = "boolean", Number = "number", String = "string" },
   RegisterVerticalLayoutCategory = function(name)
     W.settings = { name = name, list = {}, all = {}, pages = {}, GetID = function() return 7 end }
     return W.settings, { AddInitializer = function(_, i) table.insert(W.settings.list, i) return i end }
@@ -277,7 +297,12 @@ Settings = {
   end,
   CreateSliderOptions = function(low, high, step) return { low = low, high = high, step = step,
     SetLabelFormatter = function(o, _, fn) o.format = fn end } end,
-  CreateCheckbox = Settable("check"), CreateSlider = Settable("slider"),
+  CreateCheckbox = Settable("check"), CreateSlider = Settable("slider"), CreateDropdown = Settable("dropdown"),
+  CreateControlTextContainer = function()
+    local data = {}
+    return { Add = function(_, value, label) table.insert(data, { value = value, label = label }) end,
+      GetData = function() return data end }
+  end,
   NotifyUpdate = function(id) local s = W.settings.all[id] if s then s.Update() end end,
   OpenToCategory = function(id) assert(id == 7) SettingsPanel:Show() end,
 }
@@ -484,7 +509,7 @@ GetInboxHeaderInfo = function(i) local m = W.inbox[i] return nil, nil, "Auction 
   (m.expires - W.now) / 86400, m.item and 1 or nil end
 GetInboxInvoiceInfo = function(i) local m = W.inbox[i] if m.invoice
   and not m.loading then return unpack(m.invoice, 1, 11) end end
-CopyTable = function(t) local c = {} for k, v in pairs(t) do c[k] = v end return c end
+CopyTable = function(t) local c = {} for k, v in pairs(t) do c[k] = type(v) == "table" and CopyTable(v) or v end return c end
 local function MailItem(i)
   local m = W.inbox[i]
   for id, info in pairs(W.items) do if m and m.item and info[1] == m.item[1] then return id, m.item[2] end end
@@ -504,4 +529,23 @@ Enum.GameRule = { HardcoreRuleset = 10, PvPRuleset = 213, RPRuleset = 214 }
 C_GameRules = { IsGameRuleActive = function(rule) return (W.rules or { [213] = true, [214] = true })[rule]
   or false end }
 GetCurrentRegion = function() return W.region or 1 end
+-- not the real formats, but just as picky: half a text is an error, and what comes out is a copy
+local function Written(v)
+  if type(v) == "table" then
+    local parts = {}
+    for k, x in pairs(v) do parts[#parts + 1] = "[" .. Written(k) .. "]=" .. Written(x) end
+    return "{" .. table.concat(parts, ",") .. "}"
+  end
+  assert(v == nil or type(v) == "number" or type(v) == "string" or type(v) == "boolean", "can't save a " .. type(v))
+  return type(v) == "string" and ("%q"):format(v) or type(v) == "number" and ("%.17g"):format(v) or tostring(v)
+end
+C_EncodingUtil = {
+  SerializeCBOR = Written,
+  DeserializeCBOR = function(s) return assert(loadstring("return " .. s))() end,
+  CompressString = function(s) return "zip" .. s end,
+  DecompressString = function(s) return assert(s:match("^zip(.*)"), "not compressed") end,
+  EncodeBase64 = function(s) return (s:gsub(".", function(c) return ("%02x"):format(c:byte()) end)) end,
+  DecodeBase64 = function(s) return (s:gsub("..", function(x) return string.char(tonumber(x, 16)) end)) end,
+}
+
 return W

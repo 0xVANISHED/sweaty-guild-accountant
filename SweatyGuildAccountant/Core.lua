@@ -2,37 +2,44 @@
 local ADDON, ns = ...
 
 local defaults = {
-  version = 6,
+  version = 7, -- a backup is saved like this too, so it has to go through the same updates (see ns.ReadBackup)
   guilds = {},   -- [guildKey] = see guildDefaults
-  auctions = {}, -- the ones still open
+  chars = {},    -- [character] = see ns.Character
+  markets = {},  -- [auction house number] = see ns.MyMarket
+  auctions = {}, -- the ones still open, of all your characters
   journal = {},  -- every money or item movement, oldest first: the master ledger
   seenMail = {}, -- auction mail that is already booked
-  prices = {},   -- one price per item per day, for the usual price
   pending = {},  -- [character] = sales whose gold is still on the way
-  outcomes = {}, -- how long each listing took to sell, or that it didn't
-  chances = {},  -- { t, chance, sold } of each finished auction, to see how good our guesses were
-  houses = {},   -- last price seen at the faction and the neutral auction house
+  undo = {},     -- [guildKey] = { t, text }, its books from before you put a backup back
+  -- backup = { t, db }, all of it from before an update that changes how it's saved
   settings = {
-    autoTag = true, -- whatever you take out of the bank goes to To sell
     undercut = 3, -- percent
+    undercutMost = 10000, -- copper each, 0 = no limit
     ignoreBait = true,
     limits = { -- see ns.LIMITS
       green = 5, red = 25, baitNext = 20, baitNormal = 50, baitUnits = 5, baitShare = 5, high = 3,
-      likely = 70, maybe = 30,
+      likely = 70, maybe = 30, vendor = 20,
     },
+    autoOpen = { guildBank = true, bank = false, auctionHouse = true, vendor = false },
+    openOn = { guildBank = "bank:All", bank = "sell:To sell", auctionHouse = "sell:To sell", vendor = "sell:To sell",
+      byHand = "none" },
     minimap = { hide = false }, -- and minimapPos once you drag it
     daylight = true,
-    sortBy = "Value", -- see ns.SORT_BY
-    special = {}, -- [itemID] = true or false, what you put in or took out of the quest and raid stuff
-    -- sortOrder = the groups on the Sort bank page, once you move one
   },
 }
 ns.DEFAULTS = defaults.settings
 
 local guildDefaults = {
-  nextLot = 1, lots = {}, struck = {}, withdrawn = {}, hold = {}, relist = {}, mine = {}, -- see Ledger.lua
+  nextLot = 1, lots = {}, struck = {}, withdrawn = {}, hold = {}, relist = {}, -- see Ledger.lua
   bank = {}, tabs = {}, log = {}, moneyLog = {}, protected = {}, paint = {}, strays = {}, -- see Bank.lua
+  autoTag = true, -- whatever you take out of the bank goes to Selling
+  sortBy = "Value", -- see ns.SORT_BY
+  special = {}, -- [itemID] = true or false, what you put in or took out of the quest and raid stuff
+  backup = true, -- the helper keeps copies
+  -- sortOrder = the groups on the Sort bank page, once you move one
 }
+
+local charDefaults = { mine = {}, has = {}, mail = {} } -- see Ledger.lua
 
 local function ApplyDefaults(target, source)
   for k, v in pairs(source) do
@@ -45,12 +52,8 @@ local function ApplyDefaults(target, source)
   end
 end
 
--- when a price is bait, an undercut is bad or yours is way too high: sliders in the settings
+-- when a price is bait or way too high, a vendor pays nearly as much, or an undercut is bad: sliders in the settings
 ns.LIMITS = {
-  { id = "green", low = 0, high = 90, label = "Green up to", shownAs = "%d%%",
-    about = "Undercut by this much or less is fine, if yours will likely sell." },
-  { id = "red", low = 1, high = 95, label = "Red over", shownAs = "%d%%",
-    about = "Undercut by more than this is a lot." },
   { id = "baitNext", low = 5, high = 95, label = "Bait below next price", shownAs = "%d%%",
     about = "Bait is at least this far below the next price." },
   { id = "baitNormal", low = 5, high = 95, label = "Bait below normal price", shownAs = "%d%%",
@@ -61,6 +64,12 @@ ns.LIMITS = {
     about = "Otherwise, bait is up to this share of what's listed." },
   { id = "high", low = 2, high = 100, label = "High price", shownAs = "%dx",
     about = "Warns when you post at more than this many times the normal price." },
+  { id = "vendor", low = 0, high = 90, label = "Vendor...? up to", shownAs = "%d%%",
+    about = "Says Vendor...? when a vendor pays at most this much less than the auction house, after the cut." },
+  { id = "green", low = 0, high = 90, label = "Undercut green up to", shownAs = "%d%%",
+    about = "Undercut by this much or less is fine, if yours will likely sell." },
+  { id = "red", low = 1, high = 95, label = "Undercut red over", shownAs = "%d%%",
+    about = "Undercut by more than this is a lot." },
   { id = "likely", low = 2, high = 99, label = "Sell chance green from", shownAs = "%d%%",
     about = "How likely all of it sells before the time runs out." },
   { id = "maybe", low = 1, high = 98, label = "Sell chance orange from", shownAs = "%d%%",
@@ -80,7 +89,10 @@ function ns.SetLimit(name, n)
   ns.Changed()
 end
 
-function ns.ResetLimits()
+function ns.ResetSelling()
+  for _, name in ipairs({ "undercut", "undercutMost", "ignoreBait" }) do
+    ns.db.settings[name] = defaults.settings[name]
+  end
   ns.db.settings.limits = CopyTable(defaults.settings.limits)
   ns.Changed()
 end
@@ -95,25 +107,105 @@ function ns.Print(msg, ...)
   print("|cffffd100Sweaty Guild Accountant:|r " .. msg)
 end
 
--- names are unique in a region on Forever, and the game gives no realm, so a name is enough
-function ns.Me() return (UnitName("player")) end
-
--- the guild's name, or nil when not in a guild (or not loaded yet)
-function ns.GuildKey()
-  if not IsInGuild() then return nil end
-  return (GetGuildInfo("player"))
+-- Forever gives the surname as a second value. both together are unique in a region
+local function FullName()
+  local name, surname = UnitName("player")
+  return surname and surname ~= "" and name .. " " .. surname or name
 end
 
--- the books of the current guild
+-- your character in the books: its first name, or all of it when another one of yours has that already
+function ns.Me()
+  local who = ns.db.chars[(UnitName("player"))]
+  return who and who.full and who.full ~= FullName() and FullName() or (UnitName("player"))
+end
+
+local function Who(char)
+  ns.db.chars[char] = ns.db.chars[char] or CopyTable(charDefaults)
+  return ns.db.chars[char]
+end
+
+-- { full = with the surname, guild = the last one it was in, left = true if it left that one, houses = see
+-- ns.HouseNumber, and in Ledger.lua mine, has and mail }
+function ns.Character()
+  local who = Who(ns.Me())
+  who.full = who.full or FullName()
+  return who
+end
+
+-- your own auctions are kept per guild too, so an alt in the same guild shares them. without a guild a character has
+-- its own books
+function ns.BooksOf(char)
+  local who = ns.db.chars[char]
+  return who and who.guild or char
+end
+
+local rules -- the ruleset doesn't change while you play
+local function Rules()
+  rules = rules or ns.RealmType()
+  return rules
+end
+
+-- the guild's name, or nil when not in a guild (or not loaded yet). the game has no ID it promises to keep, so should
+-- two of your guilds on different rulesets ever have the same name, the second one gets its ruleset added
+function ns.GuildKey()
+  local name = IsLoggedIn() and IsInGuild() and GetGuildInfo("player")
+  if not name then return nil end
+  local guild = ns.db.guilds[name]
+  if guild and guild.rules and Rules() and guild.rules ~= Rules() then return ("%s (%s)"):format(name, Rules()) end
+  return name
+end
+
+-- the books of the current guild. one that you leave keeps its own
 function ns.Guild()
   local key = ns.GuildKey()
   if not key then return nil end
-  if not ns.db.guilds[key] then
-    ns.db.guilds[key] = { name = key }
-    ApplyDefaults(ns.db.guilds[key], guildDefaults)
+  local guild, who = ns.db.guilds[key], ns.Character()
+  if not guild then
+    guild = { name = key }
+    ns.db.guilds[key] = guild
+    ApplyDefaults(guild, guildDefaults)
+    -- another guild, but you never left the last one? then it could have a new name
+    if who.guild and not who.left then ns.AskRenamed(who.guild) end
   end
-  return ns.db.guilds[key], key
+  guild.rules = guild.rules or Rules()
+  who.guild, who.left = key, nil
+  return guild, key
 end
+
+-- a guild that got a new name can take over its old books, as long as there's nothing in the new ones
+function ns.CanRename(old)
+  local guild, key = ns.Guild()
+  if not guild or old == key or not ns.db.guilds[old] or guild.nextLot > 1 then return false end
+  for _, r in ipairs(ns.db.journal) do if r.guild == key then return false end end
+  return true
+end
+
+local function Rename(old)
+  if not ns.CanRename(old) then return end
+  local db, _, key = ns.db, ns.Guild()
+  db.guilds[key], db.guilds[old] = db.guilds[old], nil
+  db.guilds[key].name = key
+  for _, rows in ipairs({ db.journal, db.auctions }) do
+    for _, r in ipairs(rows) do
+      if r.guild == old then r.guild = key end
+      if r.ownGuild == old then r.ownGuild = key end
+    end
+  end
+  for _, who in pairs(db.chars) do
+    if who.guild == old then who.guild = key end
+    who.has[key], who.has[old] = who.has[old], nil
+  end
+  ns.ForgetDonors()
+  ns.Changed()
+end
+
+function ns.AskRenamed(old)
+  ns.Ask(("Is %s the new name of %s?\nThen its books move along."):format(ns.GuildKey(), old),
+    function() Rename(old) end)
+end
+
+-- autoTag and how the bank gets sorted. just the defaults when you're not in a guild
+function ns.GuildSettings() return ns.Guild() or guildDefaults end
 
 -- the lot or auction with this id, and where it is in the list
 function ns.Find(list, id)
@@ -153,6 +245,21 @@ StaticPopupDialogs.SWEATYGUILDACCOUNTANT_COPY = {
   EditBoxOnEscapePressed = function(box) box:GetParent():Hide() end,
 }
 function ns.CopyText(text, how) StaticPopup_Show("SWEATYGUILDACCOUNTANT_COPY", how, nil, text) end
+
+-- and an empty one to paste it in. done(text) when you're finished
+StaticPopupDialogs.SWEATYGUILDACCOUNTANT_PASTE = {
+  text = "%s", button1 = OKAY, button2 = CANCEL, timeout = 0, whileDead = 1, hideOnEscape = 1, preferredIndex = 3,
+  hasEditBox = 1, editBoxWidth = 420,
+  OnShow = function(dialog)
+    local box = dialog:GetEditBox()
+    box:SetMaxLetters(0)
+    box:SetText("")
+    box:SetFocus()
+  end,
+  OnAccept = function(dialog, done) done(dialog:GetEditBox():GetText()) end,
+  EditBoxOnEscapePressed = function(box) box:GetParent():Hide() end,
+}
+function ns.PasteText(how, done) StaticPopup_Show("SWEATYGUILDACCOUNTANT_PASTE", how, nil, done) end
 
 -- two stacks are "the same item" when the item ID and the random bonus match. Forever stores "of the Falcon" and the
 -- like as bonus IDs in the link: item:ID:enchant:gem x4:suffix:unique:level:spec:modifiers:context:count:bonus...
@@ -221,7 +328,7 @@ function ns.SamePerson(a, b)
   a, b = (ns.ShortName(a) or ""):lower(), (ns.ShortName(b) or ""):lower()
   return a == b or a:sub(1, #b + 1) == b .. " " or b:sub(1, #a + 1) == a .. " "
 end
-function ns.IsMe(name) return ns.SamePerson(name, UnitName("player")) end
+function ns.IsMe(name) return ns.SamePerson(name, FullName()) end
 
 local frame = CreateFrame("Frame")
 local handlers = {}
@@ -236,11 +343,47 @@ frame:SetScript("OnEvent", function(_, event, ...)
   for _, fn in ipairs(handlers[event] or {}) do fn(...) end
 end)
 
+ns.On("PLAYER_GUILD_UPDATE", function()
+  if IsLoggedIn() and not IsInGuild() then ns.Character().left = true end
+end)
+
+-- version 7 keeps more apart: prices per auction house, the rest of the settings per guild, and who of you has what.
+-- everything from before goes to the character that used it last. no row in the ledger changes
+local function Split(db)
+  local char, last = ns.Me(), {} -- last = [guild] = the last character in its books
+  for _, rows in ipairs({ db.journal, db.auctions }) do
+    for _, r in ipairs(rows) do
+      char = r.char or char
+      r.char = char
+      if r.guild then Who(char).guild, last[r.guild] = r.guild, char else Who(char) end
+    end
+  end
+  Who(char).market = { prices = db.prices, outcomes = db.outcomes, chances = db.chances, houses = db.houses }
+  db.prices, db.outcomes, db.chances, db.houses = nil, nil, nil, nil
+  for key, guild in pairs(db.guilds) do
+    local owner = last[key] or char
+    if next(guild.withdrawn or {}) then guild.withdrawn = { [owner] = guild.withdrawn } end
+    if next(guild.mine or {}) then Who(owner).mine = guild.mine end
+    guild.mine = nil
+    for _, name in ipairs({ "autoTag", "sortBy", "sortOrder", "special" }) do
+      local value = db.settings[name]
+      guild[name] = type(value) == "table" and CopyTable(value) or value
+    end
+  end
+  for _, name in ipairs({ "autoTag", "sortBy", "sortOrder", "special" }) do db.settings[name] = nil end
+end
+
+local KEEP_BACKUP = 14 * 86400
 ns.On("ADDON_LOADED", function(name)
   if name ~= ADDON then return end
   SweatyGuildAccountantDB = SweatyGuildAccountantDB or {}
-  ApplyDefaults(SweatyGuildAccountantDB, defaults)
   ns.db = SweatyGuildAccountantDB
+  if (ns.db.version or defaults.version) < defaults.version then
+    ns.db.backup = { t = time(), db = CopyTable(ns.db) }
+  elseif ns.db.backup and ns.db.backup.t < time() - KEEP_BACKUP then
+    ns.db.backup = nil
+  end
+  ApplyDefaults(ns.db, defaults)
   if ns.db.version < 6 then
     -- by value is the default now, and there used to be more kinds of consumables
     if ns.db.settings.sortBy == "Rarity" then ns.db.settings.sortBy = "Value" end
@@ -254,9 +397,12 @@ ns.On("ADDON_LOADED", function(name)
     for _, guild in pairs(ns.db.guilds) do
       for _, paint in pairs(guild.paint or {}) do Rename(paint) end
     end
-    ns.db.version = 6
   end
+  if ns.db.version < 7 then Split(ns.db) end
+  ns.db.version = defaults.version
+  for key, was in pairs(ns.db.undo) do if was.t < time() - KEEP_BACKUP then ns.db.undo[key] = nil end end
   for _, guild in pairs(ns.db.guilds) do ApplyDefaults(guild, guildDefaults) end
+  for _, who in pairs(ns.db.chars) do ApplyDefaults(who, charDefaults) end
 end)
 
 function SweatyGuildAccountant_Toggle() ns.ToggleWindow() end
@@ -285,7 +431,8 @@ function commands.undercut(rest)
   local percent = tonumber((rest:gsub("%%", "")))
   if percent and percent >= 0 and percent <= 50 then ns.db.settings.undercut = percent end
   ns.SettingsChanged()
-  ns.Print("Undercut: %s%%.", ns.db.settings.undercut)
+  local most = ns.db.settings.undercutMost
+  ns.Print("Undercut: %s%%%s.", ns.db.settings.undercut, most > 0 and ", at most " .. ns.Coins(most) or "")
 end
 
 function commands.paid(rest)

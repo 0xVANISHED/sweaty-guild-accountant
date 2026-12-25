@@ -50,12 +50,18 @@ function Look.Text(parent, kind)
   return t
 end
 
+-- DaylightUI's controls get the game's own calls, so nothing below has to know which one it got
+local function Words(b)
+  function b:SetText(words) self.text:SetText(words) end
+  function b:GetTextWidth() return self.text:GetUnboundedStringWidth() end
+  return b
+end
+
 local TALL = 24 -- every button
 function Look.Button(parent, text, width, onClick)
   local b
   if D then
-    b = D.Button(parent, text, TALL)
-    function b:SetText(words) self.text:SetText(words) end
+    b = Words(D.Button(parent, text, TALL))
   else
     b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
     b:SetText(text)
@@ -69,13 +75,13 @@ function Look.Enable(b, on)
   on = on and true or false
   if b.enabledNow == on then return end -- leave it alone, you may be clicking it
   b.enabledNow = on
-  if D and b.SetOff then b.SetOff(not on) else b:SetEnabled(on) end
+  if b.SetOff then b.SetOff(not on) else b:SetEnabled(on) end
 end
 
 -- as wide as its words
 function Look.Fit(b, words)
   b:SetText(words)
-  b:SetWidth((D and b.text:GetUnboundedStringWidth() or b:GetTextWidth()) + 26)
+  b:SetWidth(b:GetTextWidth() + 26)
 end
 
 -- the button that matters most on a page
@@ -93,23 +99,26 @@ end
 -- one of a few choices. Look.Pick shows which one is on
 function Look.Choice(parent, text, width, onClick, isTab)
   if not D then return Look.Button(parent, text, width, onClick) end
-  local b = isTab and D.Tab(parent, text) or D.Chip(parent, text)
-  function b:SetText(words) self.text:SetText(words) end
+  local b = Words(isTab and D.Tab(parent, text) or D.Chip(parent, text))
   b:SetSize(width, TALL)
   b:SetScript("OnClick", onClick)
   return b
 end
 
 function Look.Pick(b, on)
-  if D and b.Pick then b.Pick(on, true) elseif D and b.SetOn then b.SetOn(on) else b:SetEnabled(not on) end
+  if b.Pick then b.Pick(on, true) elseif b.SetOn then b.SetOn(on) else b:SetEnabled(not on) end
 end
 
 function Look.Check(parent, onToggle)
   local c
   if D then
     c = D.Switch(parent)
+    function c:SetChecked(on)
+      self.checked = on and true or false
+      self.SetOn(self.checked)
+    end
     c:SetScript("OnClick", function(self)
-      Look.SetChecked(self, not self.checked)
+      self:SetChecked(not self.checked)
       onToggle(self.checked)
     end)
   else
@@ -118,10 +127,6 @@ function Look.Check(parent, onToggle)
     c:SetScript("OnClick", function(self) onToggle(self:GetChecked() and true or false) end)
   end
   return c
-end
-
-function Look.SetChecked(c, on)
-  if D then c.checked = on and true or false c.SetOn(c.checked) else c:SetChecked(on) end
 end
 
 -- DaylightUI wants onChange up front, so it goes in here
@@ -317,6 +322,19 @@ function Look.Switch(parent, onPick)
     b:SetFrameLevel(parent:GetFrameLevel() + 10) -- above the title bar
     Look.Pick(b, daylight == now)
   end
+end
+
+-- a small one on the outside of the window
+function Look.Panel(parent)
+  local p = CreateFrame("Frame", nil, parent, not D and "BackdropTemplate" or nil)
+  if D then
+    D.Skin(p, { window = true })
+  else
+    p:SetBackdrop({ bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background-Dark",
+      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 14,
+      insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+  end
+  return p
 end
 
 local listening = false -- the window gets made again when you switch looks, this only once

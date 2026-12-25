@@ -1,4 +1,4 @@
--- everything behind the To sell page: finds the price to beat, posts it, and lists where every item is at
+-- everything behind the Selling page: finds the price to beat, posts it, and lists where every item is at
 local _, ns = ...
 
 -- the item in the panel, or nil: id (see ns.Mine), key, link, commodity, hand, max, qty, unit, duration, plus
@@ -41,8 +41,7 @@ local function Suggest(sale)
   local beat = sale.lowest or sale.checking and sale.stored
   sale.from = nil
   if beat then
-    local undercut = math.max(1, math.floor(beat * (1 - ns.db.settings.undercut / 100)))
-    sale.unit = sale.mine and sale.lowest or undercut
+    sale.unit = sale.mine and sale.lowest or ns.Beat(beat)
   elseif worth.usual or worth.now then
     sale.unit, sale.from = worth.usual or worth.now, worth.usual and "usual price" or "last scan"
   end
@@ -219,7 +218,7 @@ end
 function ns.Queue()
   local ids = {}
   for _, row in ipairs(ns.SellList()) do
-    local vendor = ns.VendorPaysMore(row.key) or row.vendorPaysMore and ns.VendorOnly(row.link)
+    local vendor = ns.VendorPaysMore(row.key) or ns.VendorOnly(row.link) and ns.VendorPrice(row.link) > 0
     if row.stage == "hand" and row.inBags > 0 and not row.hold and not vendor then
       table.insert(ids, ns.Relisting(row.id) and 1 or #ids + 1, row.id)
     end
@@ -244,7 +243,7 @@ function Next()
   end
   if run then
     ns.Print("Done: %d of %d items listed.", run.listed, #run.ids)
-    if run.vendor > 0 then ns.Print("Left %d for a vendor, marked in To sell.", run.vendor) end
+    if run.vendor > 0 then ns.Print("Left %d for a vendor, that pays more.", run.vendor) end
   end
   ns.run = nil
   ns.Changed()
@@ -442,13 +441,13 @@ function ns.Untrack(row)
   end
 end
 
--- the list on the To sell page, in the order things need you. rows have
+-- the list on the Selling page, in the order things need you. rows have
 --   stage, text, key, link, name, qty, unit, total, fees
 --   id = see ns.Mine, and mine = true if it's yours, on the ones you can still do something with
 --   donors = { { name (nil if unknown), qty } }, biggest first
 --   strike = journal rows for ns.Strike, one for each batch in the row
---   inBags, hold and vendorPaysMore while it's still to sell
---   auction (its ID), canCancel, left, ends, cheaper, look and odds once it's listed
+--   inBags and hold while it's still to sell
+--   auction (its ID), canCancel, left, ends, cheaper, advice, look and odds once it's listed
 local STAGES = { "unsure", "hand", "ended", "listed", "soon", "booked", "paid" }
 
 local function AddLot(row, lot, qty, guildKey)
@@ -463,41 +462,36 @@ local function AddLot(row, lot, qty, guildKey)
   end)
 end
 
--- does it belong at a vendor? goes by the last look, or else by the price we have
-local function AtVendor(row)
-  local yes, worth = ns.VendorPaysMore(row.key), ns.Worth(row.link)
-  if worth.vendorOnly then return worth.vendor > 0 end
-  if yes ~= nil then return yes end
-  return worth.afterCut and worth.vendor > 0 and worth.vendor >= worth.afterCut or false
-end
-
-local function VendorText(row) return ns.VendorOnly(row.link) or "Vendor pays more" end
+local function InYourBank(link) return C_Item.GetItemCount(link, true) > C_Item.GetItemCount(link) end
 
 local function HandText(row)
-  if row.hold then return row.inBags == 0 and "On hold (check mail)" or "On hold (tick to sell)" end
-  if ns.Relisting(row.id) then return row.inBags > 0 and "3 of 3, Ready to post" or "2 of 3, Get from mail" end
-  if row.inBags == 0 then return "Not in bags (check mail)" end
-  if row.vendorPaysMore then return VendorText(row) end
+  local away = row.inBags == 0 and (InYourBank(row.link) and "in your bank" or "check mail")
+  if row.hold then return ("On hold (%s)"):format(away or "tick to sell") end
+  if ns.Relisting(row.id) then return away and "2 of 3, Get from mail" or "3 of 3, Ready to post" end
+  if away then return ("Not in bags (%s)"):format(away) end
   if row.inBags == row.qty then return "In your bags" end
   return ("%d of %d in your bags"):format(row.inBags, row.qty)
 end
 
 local function AddInHand(rows, guild, guildKey)
-  local byKey, bags = {}, ns.BagCounts()
-  for _, lot in ipairs(guild.lots) do
-    if lot.hand > 0 then
-      local row = byKey[lot.key]
-      if not row then
-        row = { stage = "hand", id = lot.key, key = lot.key, link = lot.link, name = lot.name, qty = 0, fees = 0,
-          donors = {}, strike = {} }
-        byKey[lot.key] = row
-        rows[#rows + 1] = row
+  local done, bags = {}, ns.BagCounts()
+  for _, first in ipairs(guild.lots) do
+    local key = first.key
+    local left = first.hand > 0 and not done[key] and ns.InHand(key) or 0
+    if left > 0 then
+      local row = { stage = "hand", id = key, key = key, link = first.link, name = first.name, qty = left, fees = 0,
+        donors = {}, strike = {} }
+      done[key], rows[#rows + 1] = true, row
+      for _, lot in ipairs(ns.LotsInHand(key)) do
+        local n = math.min(left, lot.hand)
+        if n > 0 then
+          row.fees, left = row.fees + lot.fees, left - n
+          AddLot(row, lot, n, guildKey)
+        end
       end
-      row.qty, row.fees = row.qty + lot.hand, row.fees + lot.fees
-      AddLot(row, lot, lot.hand, guildKey)
     end
   end
-  for _, mine in ipairs(guild.mine) do
+  for _, mine in ipairs(ns.Character().mine) do
     local qty = ns.InHand(mine.id)
     if qty > 0 then
       rows[#rows + 1] = { stage = "hand", id = mine.id, key = mine.key, link = mine.link, name = mine.name, qty = qty,
@@ -507,7 +501,6 @@ local function AddInHand(rows, guild, guildKey)
   for _, row in ipairs(rows) do
     row.inBags = math.min(row.qty, bags[row.key] or 0)
     row.hold = ns.OnHold(row.id)
-    row.vendorPaysMore = AtVendor(row)
     row.text = HandText(row)
   end
 end
@@ -518,10 +511,10 @@ local function Rank(row) return row.cheaper and RANK[row.cheaper.level] or 3 end
 local function AddAuctions(stages, lots, guildKey)
   local function AfterCut(a, qty) return math.floor(a.unit * qty * (1 - ns.Cut(a.neutral))) end
   local function Add(a, id, qty)
-    local stage, text, cheaper, look = ns.AuctionStage(a)
+    local stage, text, cheaper, look, advice = ns.AuctionStage(a)
     local row = { stage = stage, text = text, id = id, key = a.key, link = a.link, name = a.name, qty = qty,
       unit = a.unit, total = AfterCut(a, qty), auction = a.id, canCancel = stage == "listed" and a.char == ns.Me(),
-      left = ns.TimeLeft(a), ends = a.ends, cheaper = cheaper, look = look }
+      left = ns.TimeLeft(a), ends = a.ends, cheaper = cheaper, advice = advice, look = look }
     if cheaper then row.odds = cheaper.odds elseif stage == "listed" then row.odds = ns.SellChance(a, 0) end
     -- the ones that need you go first
     local rows = stages[stage]
@@ -531,7 +524,7 @@ local function AddAuctions(stages, lots, guildKey)
     return row
   end
   for _, a in ipairs(ns.db.auctions) do
-    if a.unsure then
+    if a.unsure and a.char == ns.Me() then
       local qty = ns.Remaining(a)
       table.insert(stages.unsure, { stage = "unsure", text = "Listed (whose is it?)", key = a.key, link = a.link,
         name = a.name, qty = qty, auction = a.id, unit = a.unit, total = AfterCut(a, qty) })
@@ -560,7 +553,7 @@ local function AddSold(stages, lots, guildKey)
     return row
   end
   for _, r in ipairs(ns.db.journal) do
-    if r.unsure then Row("unsure", "Sold (whose was it?)", r).sale = r end
+    if r.unsure and r.char == ns.Me() then Row("unsure", "Sold (whose was it?)", r).sale = r end
     if r.side == "guild" and r.guild == guildKey and not r.struck then
       sum = sum + (r.net or 0)
       local covered = sum <= paid
@@ -577,10 +570,7 @@ end
 -- the rest of your bags, to pick your own from. the same kind of rows, with stage "bag"
 function ns.OtherItems()
   local rows = ns.BagList()
-  for _, row in ipairs(rows) do
-    row.vendorPaysMore = AtVendor(row)
-    row.text = row.guilds and "From the guild bank?" or row.vendorPaysMore and VendorText(row) or "In your bags"
-  end
+  for _, row in ipairs(rows) do row.text = row.guilds and "From the guild bank?" or "In your bags" end
   return rows
 end
 
@@ -603,11 +593,20 @@ end
 
 ns.On("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", function(kind)
   if kind ~= Enum.PlayerInteractionType.Auctioneer then return end
-  for _, row in ipairs(ns.HasBank() and ns.SellList() or {}) do
-    if row.stage ~= "paid" and row.stage ~= "booked" then ns.ShowTab("sell") return end
+  for _, row in ipairs(ns.SellList()) do
+    if row.stage ~= "paid" and row.stage ~= "booked" then ns.AutoOpen("auctionHouse") break end
   end
   ns.Changed()
 end)
+
+-- anywhere else your listings don't matter
+local function OpenToSell(place)
+  for _, row in ipairs(ns.SellList()) do
+    if row.stage == "hand" then ns.AutoOpen(place) return end
+  end
+end
+ns.On("BANKFRAME_OPENED", function() OpenToSell("bank") end)
+ns.On("MERCHANT_SHOW", function() OpenToSell("vendor") end)
 
 ns.On("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", function(kind)
   if kind ~= Enum.PlayerInteractionType.Auctioneer then return end

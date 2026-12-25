@@ -85,12 +85,11 @@ local function PerItem(rows, field)
 end
 
 local function IsSale(r) return r.type == "Sale" or r.type == "Vendored" end
-local function InLedger(r, side, guildKey) return r.side == side and (side ~= "guild" or r.guild == guildKey) end
 
-local function ItemsSold(side, guildKey, since)
+local function ItemsSold(side, books, since)
   local rows = {}
   for _, r in ipairs(ns.db.journal) do
-    if InLedger(r, side, guildKey) and IsSale(r) and not r.struck and r.t >= since then rows[#rows + 1] = r end
+    if ns.InBooks(r, side, books) and IsSale(r) and not r.struck and r.t >= since then rows[#rows + 1] = r end
   end
   return (PerItem(rows, "gross"))
 end
@@ -101,7 +100,7 @@ local UNKNOWN = "Unknown"
 local function DonorTotals(guildKey, since)
   local byName, list = {}, {}
   for _, r in ipairs(ns.db.journal) do
-    if InLedger(r, "guild", guildKey) and not r.struck and (IsSale(r) or (r.fee or 0) > 0) then
+    if ns.InBooks(r, "guild", guildKey) and not r.struck and (IsSale(r) or (r.fee or 0) > 0) then
       local name = ns.ShortName(r.donor) or UNKNOWN
       local d = byName[name]
       if not d then
@@ -334,13 +333,14 @@ end
 -- a receipt in a code block, so it lines up
 function ns.DiscordReport(rangeName, side)
   side = side or "guild"
-  local guildKey = side == "guild" and ns.GuildKey() or nil
+  local books = ns.Books(side)
+  local guildKey = side == "guild" and books or nil
   if side == "guild" and not guildKey then return "You're not in a guild." end
   if guildKey and rangeName == "leaderboard" then return Leaderboard(guildKey) end
   local since, title = Range(rangeName)
-  local pending, open = ns.OpenAuctions(side, guildKey)
-  local report = { guildKey = guildKey, title = title, totals = ns.Totals(side, guildKey, since),
-    items = ItemsSold(side, guildKey, since), donors = {}, bank = {} }
+  local pending, open = ns.OpenAuctions(side, books)
+  local report = { guildKey = guildKey, title = title, totals = ns.Totals(side, books, since),
+    items = ItemsSold(side, books, since), donors = {}, bank = {} }
   if guildKey then report.bank, report.bankTotal = BankWorth() end
   report.listed, report.listedTotal = PerItem(open, "net")
   report.inTheMail = select(2, PerItem(pending, "net"))
@@ -363,12 +363,12 @@ local function Gold(copper)
 end
 local function Stamp(t) return date("%Y-%m-%d %H:%M", t) end
 
-local function JournalSheet(side, guildKey)
+local function JournalSheet(side, books)
   local rows = { { "Date", "What", "Item", "Qty~i",
     "Sale price~g", "AH cut~g", "Lost deposit~g", "Net~g", "Paid to guild~g", "Vendor price each~g",
     "Donated by", "Note", "Character", "Listed at each~g", "Deposit held~g", "Listed for" } }
   for _, r in ipairs(ns.db.journal) do
-    if InLedger(r, side, guildKey) then
+    if ns.InBooks(r, side, books) then
       -- struck rows keep their place without amounts, so the columns still add up
       local g = r.struck and {} or r
       rows[#rows + 1] = { Stamp(r.t), (r.struck and "Struck: " or "") .. r.type, r.name, r.qty,
@@ -446,8 +446,8 @@ local function BankMoneySheet(guild)
   return rows
 end
 
-local function SummarySheet(side, guildKey, title)
-  local all, week = ns.Totals(side, guildKey), ns.Totals(side, guildKey, time() - WEEK)
+local function SummarySheet(side, books, title)
+  local all, week = ns.Totals(side, books), ns.Totals(side, books, time() - WEEK)
   local rows = { { title, "Last 7 days~g", "All time~g" } }
   local function Row(label, field, sign)
     rows[#rows + 1] = { label, Gold(week[field] * (sign or 1)), Gold(all[field] * (sign or 1)) }
@@ -476,45 +476,195 @@ end
 
 -- tab separated, so it pastes straight into Google Sheets or Excel
 function ns.SheetText(side)
-  local rows = JournalSheet(side, ns.GuildKey())
+  local rows = JournalSheet(side, ns.Books(side))
   for i, name in ipairs(rows[1]) do rows[1][i] = name:gsub("~g", " (gold)"):gsub("~i", "") end
   return table.concat(Join(rows, "\t"), "\n")
 end
 
+-- { [your character] = true if it's in that guild, false if it was }
+function ns.MembersOf(guildKey)
+  local members = {}
+  for _, r in ipairs(ns.db.journal) do
+    if r.guild == guildKey and ns.db.chars[r.char] then members[r.char] = false end
+  end
+  for char, who in pairs(ns.db.chars) do if who.guild == guildKey then members[char] = not who.left end end
+  return members
+end
+
+-- how many rows a guild has, when the first and last one were
+function ns.RowsOf(guildKey)
+  local n, first, last = 0, nil, nil
+  for _, r in ipairs(ns.db.journal) do
+    if r.guild == guildKey then n, first, last = n + 1, math.min(first or r.t, r.t), math.max(last or r.t, r.t) end
+  end
+  return n, first, last
+end
+
+-- a backup is a guild's part of what we save, packed into text. nothing of yours or another guild's is in it, so you
+-- can give it to whoever does the books next. the helper puts it in a file
+local BACKUP = "SweatyGuildAccountant:"
+
+function ns.BackupText(guildKey)
+  local backup = { version = ns.db.version, guild = guildKey, t = time(), books = CopyTable(ns.db.guilds[guildKey]),
+    journal = {}, auctions = {}, seenMail = {}, chars = {} }
+  for _, list in ipairs({ backup.books.hold, backup.books.relist }) do
+    for id in pairs(list) do if id:find("^mine:") then list[id] = nil end end
+  end
+  for char in pairs(ns.MembersOf(guildKey)) do backup.chars[char] = ns.db.chars[char].full end
+  local sales = {}
+  for _, r in ipairs(ns.db.journal) do
+    if r.guild == guildKey then
+      table.insert(backup.journal, r)
+      if r.type == "Sale" then sales[table.concat({ r.char, "sale", r.name, r.qty, r.gross }, "|")] = true end
+    end
+  end
+  for _, a in ipairs(ns.db.auctions) do if a.guild == guildKey then table.insert(backup.auctions, a) end end
+  for _, seen in ipairs(ns.db.seenMail) do -- so those aren't booked again
+    if sales[seen.print:match("^(.*)|[^|]*|[^|]*$")] then table.insert(backup.seenMail, seen) end
+  end
+  local C = C_EncodingUtil
+  return BACKUP .. C.EncodeBase64(C.CompressString(C.SerializeCBOR(backup)))
+end
+
+-- nil if it isn't a whole one, or from a newer version
+function ns.ReadBackup(text)
+  local ok, backup = pcall(function()
+    local C, code = C_EncodingUtil, text:gsub("%s", ""):match(BACKUP .. "([%w+/=]+)")
+    return C.DeserializeCBOR(C.DecompressString(C.DecodeBase64(code)))
+  end)
+  return ok and type(backup) == "table" and backup.books and backup.version <= ns.db.version and backup or nil
+end
+
+-- who made it, if that wasn't you
+function ns.BackupFrom(backup)
+  local names = {}
+  for char, full in pairs(backup.chars) do
+    if ns.db.chars[char] and ns.db.chars[char].full == full then return nil end
+    names[#names + 1] = full
+  end
+  table.sort(names)
+  return table.concat(names, ", ")
+end
+
+-- the same for the same row, also when it changed hands since
+local function RowID(r) return table.concat({ r.type, r.char, r.t, r.name, r.auction or r.qty }, "|") end
+local function CountRows(rows)
+  local count = {}
+  for _, r in ipairs(rows) do count[RowID(r)] = (count[RowID(r)] or 0) + 1 end
+  return count
+end
+
+-- how many of the guild's rows aren't in this backup
+function ns.NotInBackup(backup)
+  local count, n = CountRows(backup.journal), 0
+  for _, r in ipairs(ns.db.journal) do
+    local id = RowID(r)
+    if r.guild == backup.guild and (count[id] or 0) <= 0 then n = n + 1 end
+    count[id] = (count[id] or 0) - 1
+  end
+  return n
+end
+
+-- the guild's books go back to how they were. everything else stays, and db.undo has what they were until now
+function ns.PutBack(backup)
+  local db, guildKey, rows, at = ns.db, backup.guild, {}, 1
+  if db.guilds[guildKey] then db.undo[guildKey] = { t = time(), text = ns.BackupText(guildKey) } end
+  local now, count, todo = CountRows(db.journal), CountRows(backup.journal), CountRows(backup.journal)
+  local left = {} -- units of an auction still up now
+  local function Next() -- row of the backup
+    local r = backup.journal[at]
+    local id = RowID(r)
+    rows[#rows + 1], at, todo[id] = r, at + 1, todo[id] - 1
+    return id
+  end
+  for _, r in ipairs(db.journal) do
+    local id = RowID(r)
+    if r.auction then left[r.char .. r.auction] = 0 end -- unless it's open, see below
+    if (count[id] or 0) > 0 then -- in both: it stays where it is
+      count[id] = count[id] - 1
+      while todo[id] > 0 and Next() ~= id do end
+    elseif r.guild ~= guildKey then
+      while backup.journal[at] and backup.journal[at].t < r.t and not now[RowID(backup.journal[at])] do Next() end
+      rows[#rows + 1] = r
+    end
+  end
+  while backup.journal[at] do Next() end
+  for _, name in ipairs({ "hold", "relist" }) do
+    for id, on in pairs(db.guilds[guildKey] and db.guilds[guildKey][name] or {}) do
+      if id:find("^mine:") then backup.books[name][id] = on end
+    end
+  end
+  db.journal, db.guilds[guildKey] = rows, backup.books
+
+  local auctions, again = {}, {}
+  for _, a in ipairs(backup.auctions) do again[a.char .. a.id] = true end
+  for _, a in ipairs(db.auctions) do
+    left[a.char .. a.id] = ns.Remaining(a)
+    if a.guild ~= guildKey and not again[a.char .. a.id] then auctions[#auctions + 1] = a end
+  end
+  local theirs = ns.BackupFrom(backup)
+  for _, a in ipairs(backup.auctions) do
+    -- what isn't up any more goes back in hand. that mail is booked already, or goes to somebody else
+    local gone = ns.Remaining(a) - (theirs and 0 or left[a.char .. a.id] or ns.Remaining(a))
+    if gone > 0 then ns.GiveBack(a, gone) end
+    if ns.Remaining(a) > 0 then auctions[#auctions + 1] = a end
+  end
+  db.auctions = auctions
+
+  local seen = {}
+  for _, mail in ipairs(db.seenMail) do seen[mail.print .. mail.expires] = true end
+  for _, mail in ipairs(backup.seenMail) do
+    if not seen[mail.print .. mail.expires] then table.insert(db.seenMail, mail) end
+  end
+  ns.ForgetDonors()
+  ns.Changed()
+end
+
 -- addons can't write files, but the game saves this table on logout or /reload, and "Export ledger.cmd" turns
--- it into spreadsheets. it's a flat list of lines: "#book|file", "#sheet|name" and its rows, and "#text|file"
--- with the lines of a Discord report
+-- it into spreadsheets. it's a flat list of lines: "#book|folder/file", "#sheet|name" and its rows,
+-- "#text|folder/file" with the lines of a Discord report, and "#backup|folder/file|time" with a backup. every guild
+-- has its own folder
 function ns.BuildExport()
   local lines = {}
-  local function Book(file, sheets)
-    lines[#lines + 1] = "#book|" .. file
+  local function Book(folder, file, sheets)
+    lines[#lines + 1] = ("#book|%s/%s"):format(folder, file)
     for _, s in ipairs(sheets) do
       lines[#lines + 1] = "#sheet|" .. s[1]
       for _, line in ipairs(Join(s[2], "|")) do lines[#lines + 1] = line end
     end
   end
-  local names = {}
-  for guildKey in pairs(ns.db.guilds) do names[#names + 1] = guildKey end
+  local folders, names = {}, {}
+  for guildKey in pairs(ns.db.guilds) do folders[guildKey] = true end
+  for char in pairs(ns.db.chars) do folders[ns.BooksOf(char)] = true end
+  for name in pairs(folders) do names[#names + 1] = name end
   table.sort(names)
-  for _, guildKey in ipairs(names) do
-    local guild = ns.db.guilds[guildKey]
-    if #guild.lots > 0 or #guild.struck > 0 or next(guild.log) then
-      Book(guildKey .. " guild ledger", {
-        { "Summary", SummarySheet("guild", guildKey, guild.name) },
+  for _, name in ipairs(names) do
+    local guild, own = ns.db.guilds[name], JournalSheet("personal", name)
+    local n, _, last = ns.RowsOf(name)
+    if n > 0 and guild.backup and ns.HasHelper() then
+      -- a new file for each day and number of rows, so if books ever go missing, the last good one is still there
+      lines[#lines + 1] = ("#backup|%s/Backups/%s, %d rows|%d"):format(name, date("%Y-%m-%d", last), n, time())
+      lines[#lines + 1] = ns.BackupText(name)
+    end
+    if guild and (#guild.lots > 0 or #guild.struck > 0 or next(guild.log)) then
+      Book(name, name .. " guild ledger", {
+        { "Summary", SummarySheet("guild", name, name) },
         { "Items", ItemsSheet(guild) },
-        { "Ledger", JournalSheet("guild", guildKey) },
-        { "Donors", DonorsSheet(guildKey) },
+        { "Ledger", JournalSheet("guild", name) },
+        { "Donors", DonorsSheet(name) },
         { "Bank items", BankSheet(guild) },
         { "Bank gold", BankMoneySheet(guild) },
       })
     end
+    if #own > 1 then
+      Book(name, "My personal ledger", {
+        { "Summary", SummarySheet("personal", name, "My own auctions") },
+        { "Ledger", own },
+      })
+    end
   end
-  Book("My personal ledger", {
-    { "Summary", SummarySheet("personal", nil, "My own auctions") },
-    { "Ledger", JournalSheet("personal") },
-  })
   local function Text(file, text)
-    lines[#lines + 1] = "#text|" .. file
+    lines[#lines + 1] = ("#text|%s/%s"):format(ns.GuildKey(), file)
     for line in (text .. "\n"):gmatch("(.-)\n") do lines[#lines + 1] = line end
   end
   if ns.db.guilds[ns.GuildKey() or ""] then

@@ -28,7 +28,7 @@ Sells guild bank items on the auction house, keeps the books, pays the guild bac
 
 What we keep, vendor or call bait, all of it: https://github.com/0xVANISHED/sweaty-guild-accountant#general-opinions-and-rules
 
-Protected bank tabs are never touched. Pick them in the settings. A tab named "reserve" is protected from the start.
+Protected bank tabs are never touched. Pick them in the settings, under Data. A tab named "reserve" is protected from the start.
 
 **Prerequisites**
 

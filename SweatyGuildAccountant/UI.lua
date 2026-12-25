@@ -2,11 +2,12 @@
 local _, ns = ...
 
 -- the window is as big as what's on the page: at least this, and at most as big as MOST
-local WIDTH, HEIGHT = 850, 528
-local MOST = { 1190, 630 } -- twelve rows
+local WIDTH, HEIGHT = 850, 494
+local MOST = { 1190, 630 } -- thirteen rows
 local SIDE, ABOVE, BELOW = 16, 68, 46 -- around a page
 local INNER = WIDTH - 2 * SIDE -- what a page has at least
-local function Widest() return math.min(MOST[1], UIParent:GetWidth() - 20) - 2 * SIDE end -- and at most
+local beside = 0 -- how far the bank tabs stick out
+local function Widest() return math.min(MOST[1], UIParent:GetWidth() - 20 - beside) - 2 * SIDE end -- and at most
 local function SmallScreen() return Widest() < MOST[1] - 2 * SIDE end
 local ROW, HEADER, PAD, SPACE = 34, 26, 8, 14 -- in a list: heights, at the sides, and between columns
 local window
@@ -61,7 +62,8 @@ end
 --   sort = the column it starts out sorted by. without one, items stay in the order they come in
 --   tooltip(item) writes a row's tooltip, style(row, item) does what isn't text
 --   setup(row) adds things to a new row. what goes at the end sits on row.tail, and tail is how wide that is
--- with list.id(item), a click picks a row: list.picked is its ID, list.item its item. items with .apart go last
+--   hides = a column with nothing in it isn't there
+-- with list.id(item), a click picks a row: list.picked is its ID, list.item its item
 local PICTURE = 35
 local function List(parent, spec)
   local columns = spec.columns
@@ -95,7 +97,6 @@ local function List(parent, spec)
   scroll:SetPoint("BOTTOMRIGHT", -26, 0)
   local child = CreateFrame("Frame", nil, scroll)
   scroll:SetScrollChild(child)
-  local line = Look.Line(child) -- above the ones that go last
   local empty = Text(parent, "off")
   empty:SetPoint("CENTER", scroll)
   empty:SetWordWrap(true)
@@ -156,7 +157,6 @@ local function List(parent, spec)
     if not list.sort then return end
     local sortBy = list.sort.sortBy
     table.sort(items, function(a, b)
-      if a.apart ~= b.apart then return not a.apart end
       local va, vb = sortBy(a), sortBy(b)
       if va == vb then return (a.name or "") < (b.name or "") end
       if list.descending then return va > vb end
@@ -173,12 +173,17 @@ local function List(parent, spec)
     return math.min(math.ceil(width) + 1, col.most)
   end
 
+  local function Blank(i, n)
+    for r = 1, n do if (list.rows[r].cells[i]:GetText() or "") ~= "" then return false end end
+    return true
+  end
+
   -- line up the titles and the first n rows, and return how wide that is. opened = you just opened the page, so columns
   -- can get smaller too
   local function FitColumns(n, opened)
     local total, shown = PAD + PICTURE + (spec.tail or 0) + PAD, {}
     for i, col in ipairs(columns) do
-      shown[i] = not (col.spare and SmallScreen())
+      shown[i] = not (col.spare and SmallScreen()) and not (spec.hides and Blank(i, n))
       headers[i]:SetShown(shown[i])
       for r = 1, n do list.rows[r].cells[i]:SetShown(shown[i]) end
       if shown[i] then
@@ -219,38 +224,30 @@ local function List(parent, spec)
   function list.Show(items, emptyText, opened)
     Sort(items)
     for i, col in ipairs(columns) do Look.Mark(headers[i].label, col == list.sort) end
-    line:Hide()
     list.item = nil
-    local y = 0
     for i, item in ipairs(items) do
-      if i > 1 and item.apart and not items[i - 1].apart then
-        line:SetPoint("TOPLEFT", 0, -y - 3)
-        line:SetPoint("TOPRIGHT", 0, -y - 3)
-        line:Show()
-        y = y + 7
-      end
       local row = list.rows[i] or MakeRow()
       list.rows[i] = row
-      row:SetPoint("TOPLEFT", 0, -y)
+      row:SetPoint("TOPLEFT", 0, -ROW * (i - 1))
       FillRow(row, item)
-      y = y + ROW
     end
     for i = #items + 1, #list.rows do
       list.rows[i].item = nil
       list.rows[i]:Hide()
     end
     local width = FitColumns(#items, opened)
-    child:SetHeight(math.max(1, y))
+    child:SetHeight(math.max(1, ROW * #items))
     Scrolled()
     empty:SetText(#items == 0 and emptyText or "")
-    return width, HEADER + y
+    return width, HEADER + ROW * #items
   end
   return list
 end
 
 -- the top of a page: a title, some facts below it, and buttons to filter the list by.
--- filters = { { name, test(item), hides, about }, ... }. hides = it's only there when it finds something, about = its
--- tooltip. returns Say(title, facts), and Filter(items), which gives the ones that pass, and the filter
+-- filters = { { name, test(item), hides, about, empty }, ... }. hides = it's only there when it finds something,
+-- about = its tooltip, empty = what the list says when it finds nothing. returns Say(title, facts), and Filter(items),
+-- which gives the ones that pass, and the filter. filters.on = the one you're on, filters.stay = also when it's empty
 local FILTERS, TOP = -48, 82
 local function Any() return true end
 local function Top(page, filters)
@@ -258,10 +255,11 @@ local function Top(page, filters)
   title:SetPoint("TOPLEFT", 0, -2)
   facts:SetPoint("TOPLEFT", 0, -26)
   facts:SetAlpha(0.75)
-  local on, buttons = filters[1], {}
+  local buttons = {}
+  filters.on, filters.stay = filters[1], false
   for _, filter in ipairs(filters) do
     local b = Look.Choice(page, "", 80, function()
-      on = filter
+      filters.on, filters.stay = filter, false
       ns.Refresh()
     end)
     if filter.about then
@@ -281,11 +279,11 @@ local function Top(page, filters)
       found[filter] = {}
       for _, item in ipairs(items) do if filter.test(item) then table.insert(found[filter], item) end end
     end
-    if on.hides and #found[on] == 0 then on = filters[1] end
-    local x = 0
+    if filters.on.hides and not filters.stay and #found[filters.on] == 0 then filters.on = filters[1] end
+    local on, x = filters.on, 0
     for _, filter in ipairs(filters) do
       local b, n = buttons[filter], #found[filter]
-      b:SetShown(n > 0 or not filter.hides)
+      b:SetShown(n > 0 or not filter.hides or filter == on)
       if b:IsShown() then
         Look.Fit(b, filter.name .. " " .. n)
         Look.Pick(b, filter == on)
@@ -296,6 +294,15 @@ local function Top(page, filters)
     return found[on], on
   end
   return SayTop, Filter
+end
+
+-- a button at the end of a row, for that row's item
+local function RowButton(row, text, width, title, about, onClick)
+  local b = Button(row, text, width, function() onClick(row.item) end)
+  b:SetPoint("LEFT", row.tail)
+  b:SetMotionScriptsWhileDisabled(true)
+  Hint(b, title, about)
+  return b
 end
 
 -- buttons under a list for the row you clicked. actions = { { label, title, about, shows(item), ready(item),
@@ -366,6 +373,44 @@ local AFTER_CUT = { title = "After cut", most = 200, align = "RIGHT", text = Aft
   sortBy = function(i) return i.total or 0 end }
 local DONOR = { title = "Donor", most = 120, text = DonorText, sortBy = DonorOrder, spare = true }
 
+local ADVICE_COLOR = {
+  ["Auction it"] = "ff66ff66", Reserve = "ff33ccff", ["Vendor it!"] = "ffffcc66", ["Vendor...?"] = "ffffff66",
+  Wait = "ffff9966", Keep = "ff33ccff", Relist = "ff66ff66",
+}
+
+-- all of it at a vendor, and how much less that is than at the auction house
+local function VendorText(item)
+  if not item.vendor then return "" end
+  local text = Money(item, item.vendor)
+  if not item.less or item.vendor <= 0 then return text end
+  local near = item.less >= -ns.db.settings.limits.vendor
+  local color = item.less >= 0 and ADVICE_COLOR["Vendor it!"] or near and ADVICE_COLOR["Vendor...?"]
+  return text .. Colored(not item.gray and color, (" (%+d%%)"):format(item.less))
+end
+
+local VENDOR = { title = "Vendor", most = 190, align = "RIGHT", text = VendorText,
+  sortBy = function(i) return i.less or i.worth and i.worth.vendorOnly and math.huge or -math.huge end,
+  about = function()
+    GameTooltip:AddLine("What a vendor pays for all of it")
+    Say("Next to it: how much less than at the auction house, after the cut.")
+    Say(Colored(ADVICE_COLOR["Vendor...?"], ("Up to %d%% less: Vendor...?"):format(ns.db.settings.limits.vendor)))
+    Say(Colored(ADVICE_COLOR["Vendor it!"], "The same or more: Vendor it!"))
+  end }
+local ADVICE = { title = "Advice", most = 70, sortBy = function(i) return i.advice or "" end,
+  text = function(i) return i.advice and Colored(not i.gray and ADVICE_COLOR[i.advice], i.advice) or "" end }
+
+-- what an item is worth, and what to do with it. inBank = how many of it the bank has
+local function Judge(item, inBank)
+  local worth = ns.Worth(item.link)
+  item.worth, item.vendor = worth, worth.vendor * item.qty
+  item.total = worth.afterCut and worth.afterCut * item.qty
+  -- a vendor compared to the auction house: -40 is 40% less
+  item.less = (item.total or 0) > 0 and math.floor(item.vendor / item.total * 100 + 0.5) - 100 or nil
+  item.score, item.why, item.raid = ns.Rate(item.link, inBank)
+  if item.mine or item.stage == "bag" then item.raid = nil end -- your own
+  item.advice = ns.Advice(item)
+end
+
 -- a faded row, but not its buttons
 local function Fade(row, alpha)
   for _, part in ipairs({ row.icon, row.border, unpack(row.cells) }) do part:SetAlpha(alpha) end
@@ -381,13 +426,11 @@ local function Since(t)
 end
 
 local SCORE_COLOR = { "ff9d9d9d", "ffffffff", "ffffff66", "ff66ff66", "ff33ccff" }
-local ADVICE_COLOR = {
-  Sell = "ff66ff66", Reserve = "ff33ccff", Vendor = "ffffcc66", Wait = "ffff9966", Keep = "ff33ccff",
-}
 local ADVICE_WHY = {
-  Sell = "Not needed for raids, good price.",
+  ["Auction it"] = "Not needed for raids, good price.",
   Reserve = "The guild needs it.",
-  Vendor = "Best sold to a vendor.",
+  ["Vendor it!"] = "Best sold to a vendor.",
+  ["Vendor...?"] = "It pays nearly as much, right away.",
   Wait = "The price is low right now.",
   Keep = "Only to look at: protected, reserved or locked.",
   ["No price"] = "Run an Auctionator scan.",
@@ -424,7 +467,9 @@ local function ItemTooltip(item)
   for _, line in ipairs(ns.MarketLines(item.key)) do Fact(line[1], line[2]) end
   local neutral = ns.BetterAtNeutral(item.key, item.qty, w.vendor)
   if neutral then Say(neutral, 0.4, 1, 0.4) end
-  if item.advice then Say(item.advice .. ": " .. ADVICE_WHY[item.advice]) end
+  if ADVICE_WHY[item.advice] and not item.cheaper then
+    Say(item.advice .. (item.advice:find("[?!]") and " " or ": ") .. ADVICE_WHY[item.advice])
+  end
 end
 
 local function BankTooltip(item)
@@ -466,39 +511,47 @@ end
 
 local LOCK = "|TInterface\\LFGFrame\\UI-LFG-ICON-LOCK:14:14:0:0:32:32:0:28:0:28:170:170:170|t" -- in gray
 
--- a tab for each bank tab, the locked ones with a lock. about(t) returns the tooltip, nil for none.
--- returns Show(bankTabs, picked)
-local function TabRow(page, onPick, about)
-  local row = {}
+-- the bank tabs, on the outside of the window like the game's own. the one you pick counts for every page that has them
+local bankTab = "All" -- or its number
+local ShowBankTabs -- (bankTabs, picked, about). none hides them. about(t) returns the tooltip, nil for none
+local TAB, TAB_MOST = 28, 120 -- how high each one is, and how wide at most
+local function BankTabs(parent)
+  local side, row = Look.Panel(parent), {}
+  side:SetPoint("TOPLEFT", parent, "TOPRIGHT", 2, -ABOVE)
+  side:EnableMouse(true)
   local function MakeTab(i)
     local b
-    b = Look.Choice(page, "", 130, function()
-      onPick(b.tab.tab)
+    b = Look.Choice(side, "", TAB_MOST, function()
+      bankTab = b.tab.tab
       ns.Refresh()
     end, true)
+    b:SetPoint("TOPLEFT", PAD, -PAD - (i - 1) * TAB)
     b:SetMotionScriptsWhileDisabled(true)
     Tip(b, function()
-      local text = about(b.tab)
-      if not text then return false end
+      if not b.about then return false end
       GameTooltip:AddLine(b.tab.name)
-      Say(text)
+      Say(b.about)
     end)
     row[i] = b
     return b
   end
-  return function(bankTabs, picked)
-    local width = math.min(134, math.floor(INNER / math.max(1, #bankTabs)))
+  return function(bankTabs, picked, about)
+    local width = 60
     for i, t in ipairs(bankTabs) do
       local b = row[i] or MakeTab(i)
-      local on = t.tab == picked
-      b.tab = t
-      b:SetText(t.locked and LOCK .. " " .. (on and t.name or Colored("ff808080", t.name)) or t.name)
-      b:SetWidth(width - 6)
-      b:SetPoint("TOPLEFT", (i - 1) * width, 0)
-      b:Show()
-      Look.Pick(b, on)
+      b.tab, b.about = t, about(t)
+      Look.Fit(b, t.locked and LOCK .. " " .. (t.tab == picked and t.name or Colored("ff808080", t.name)) or t.name)
+      width = math.max(width, math.min(b:GetWidth(), TAB_MOST))
     end
-    for i = #bankTabs + 1, #row do row[i]:Hide() end
+    for i, b in ipairs(row) do
+      b:SetShown(i <= #bankTabs)
+      b:SetWidth(width)
+      Look.Pick(b, b.tab.tab == picked)
+    end
+    side:SetSize(width + 2 * PAD, #bankTabs * TAB - 4 + 2 * PAD)
+    side:SetShown(#bankTabs > 0)
+    beside = #bankTabs > 0 and width + 2 * PAD + 2 or 0
+    parent:SetClampRectInsets(0, beside, 0, 0) -- they stay on the screen too
   end
 end
 
@@ -506,7 +559,7 @@ local BEST = { name = "Best to sell", test = function(i) return i.rank end, hide
   about = "What the guild doesn't need, best first." }
 local KEEP = { name = "Keep", test = function(i) return i.advice == "Keep" end, hides = true }
 local BANK_FILTERS = { { name = "All", test = Any }, BEST }
-for _, advice in ipairs({ "Sell", "Reserve", "Vendor", "Wait", "No price" }) do
+for _, advice in ipairs({ "Auction it", "Reserve", "Vendor it!", "Vendor...?", "Wait", "No price" }) do
   table.insert(BANK_FILTERS, { name = advice, test = function(i) return i.advice == advice end, hides = true })
 end
 table.insert(BANK_FILTERS, KEEP)
@@ -524,13 +577,6 @@ local function UseText(item)
   return Colored(not item.gray and SCORE_COLOR[item.score], item.score .. "/5")
 end
 
--- all of it at a vendor, and how much less that is than at the auction house
-local function VendorText(item)
-  local text = Money(item, item.worth.vendor * item.qty)
-  if not item.less or item.worth.vendor <= 0 then return text end
-  return text .. Colored(nil, (" (%+d%%)"):format(math.floor(item.less * 100 + 0.5)))
-end
-
 local BANK_COLUMNS = {
   RANK, ITEM, QTY,
   { title = "Use", most = 34, align = "CENTER", text = UseText, sortBy = function(i) return i.score or 0 end },
@@ -538,22 +584,14 @@ local BANK_COLUMNS = {
     sortBy = function(i) return i.worth.now or 0 end },
   { title = "Usual, each", most = 130, align = "RIGHT", text = function(i) return Money(i, i.worth.usual) end,
     sortBy = function(i) return i.worth.usual or 0 end, spare = true },
-  AFTER_CUT,
-  { title = "Vendor", most = 190, align = "RIGHT", text = VendorText,
-    sortBy = function(i) return i.less or i.worth.vendorOnly and math.huge or -2 end,
-    about = function()
-      GameTooltip:AddLine("What a vendor pays for all of it")
-      Say("In gray: how much less than at the auction house, after the cut.")
-    end },
+  AFTER_CUT, VENDOR,
   { title = "Likely", most = 130, align = "RIGHT", text = function(i) return Money(i, i.likely) end,
     sortBy = function(i) return i.likely or 0 end,
     about = function()
       GameTooltip:AddLine("What all of it likely brings")
       Say("By the chance that it sells, and what a vendor pays if it doesn't.")
     end },
-  { title = "Advice", most = 70, sortBy = function(i) return i.advice end,
-    text = function(i) return Colored(not i.gray and ADVICE_COLOR[i.advice], i.advice) end },
-  DONOR,
+  ADVICE, DONOR,
 }
 
 -- what's in a tab, or in "All" of them
@@ -563,12 +601,8 @@ local function BankItems(view)
     for _, item in pairs(ns.ScanBank(protected, view)) do
       item.view, item.protected, item.gray = view, protected, protected and view == "All"
       item.name = ns.ItemName(item.link)
-      item.worth = ns.Worth(item.link)
-      item.total = item.worth.afterCut and item.worth.afterCut * item.qty
-      -- a vendor compared to the auction house: -0.4 is 40% less
-      item.less = (item.total or 0) > 0 and item.worth.vendor * item.qty / item.total - 1 or nil
-      item.score, item.why, item.raid = ns.Rate(item.link, item.qty)
-      item.advice = protected and "Keep" or ns.Advice(item.raid, item.worth)
+      Judge(item, item.qty)
+      if protected then item.advice = "Keep" end
       item.donors = ns.Donors(item.key, item.qty, item.made, item.tabs)
       items[#items + 1] = item
     end
@@ -583,27 +617,19 @@ local function AboutBankTab(tab)
   if tab.locked then return "Locked, your rank can't take from it." end
 end
 
-local UNDER_TABS = 34
 local GRAB = 92 -- how wide "Grab 'n sell" is
 local function BuildBank(page)
   local Mark
   page, Mark = LastKnown(page)
-  local view = "All" -- or the number of a tab
-  local ShowTabs = TabRow(page, function(tab) view = tab end, AboutBankTab)
-  local under = CreateFrame("Frame", nil, page)
-  under:SetPoint("TOPLEFT", 0, -UNDER_TABS)
-  under:SetPoint("BOTTOMRIGHT")
-  local SayTop, Filter = Top(under, BANK_FILTERS)
-  local body = CreateFrame("Frame", nil, under)
+  local SayTop, Filter = Top(page, BANK_FILTERS)
+  local body = CreateFrame("Frame", nil, page)
   body:SetPoint("TOPLEFT", 0, -TOP)
   body:SetPoint("BOTTOMRIGHT")
 
   local list = List(body, { columns = BANK_COLUMNS, sort = AFTER_CUT, tooltip = BankTooltip, tail = GRAB,
     setup = function(row)
-      row.grab = Button(row, "Grab 'n sell", GRAB, function() ns.TakeToSell(row.item, IsShiftKeyDown()) end)
-      row.grab:SetPoint("LEFT", row.tail)
-      row.grab:SetMotionScriptsWhileDisabled(true)
-      Hint(row.grab, "Take a stack to sell", "Shift-click takes all. Put it back to undo.")
+      row.grab = RowButton(row, "Grab 'n sell", GRAB, "Take a stack to sell",
+        "Shift-click takes all. Put it back to undo.", function(item) ns.TakeToSell(item, IsShiftKeyDown()) end)
     end,
     style = function(row, item)
       row.icon:SetDesaturated(item.gray)
@@ -616,19 +642,22 @@ local function BuildBank(page)
   local label = Text(page)
   Foot(label, page, "RIGHT")
   label:SetText("Sell everything I take out for the guild")
-  local auto = Look.Check(page, function(on) ns.db.settings.autoTag = on end)
+  local auto = Look.Check(page, function(on)
+    local guild = ns.Guild()
+    if guild then guild.autoTag = on end
+  end)
   auto:SetPoint("RIGHT", label, "LEFT", -6, 0)
 
   return function(opened)
-    Look.SetChecked(auto, ns.db.settings.autoTag)
+    auto:SetChecked(ns.GuildSettings().autoTag)
     local nothing, strip = Mark()
     local bankTabs, found = ns.BankTabs(), false
-    for _, t in ipairs(bankTabs) do found = found or t.tab == view end
-    if not found then view = "All" end
+    for _, t in ipairs(bankTabs) do found = found or t.tab == bankTab end
+    if not found then bankTab = "All" end
     if #bankTabs > 0 then table.insert(bankTabs, 1, { tab = "All", name = "All" }) end
-    ShowTabs(bankTabs, view)
+    ShowBankTabs(bankTabs, bankTab, AboutBankTab)
 
-    local items, filter = Filter(BankItems(view))
+    local items, filter = Filter(BankItems(bankTab))
     local best = filter == BEST
     if best ~= ranked then ranked, list.sort, list.descending = best, best and RANK or AFTER_CUT, true end
     local worth = 0
@@ -640,7 +669,7 @@ local function BuildBank(page)
     local empty = not nothing and "Nothing here." or ns.AtBank() and "Loading the guild bank..."
       or "Open the guild bank to see what's in it."
     local width, height = list.Show(items, empty, opened)
-    return width, height + UNDER_TABS + TOP + strip
+    return width, height + TOP + strip
   end
 end
 
@@ -901,22 +930,20 @@ local STAGE_COLOR = {
   booked = "ff66ff66", paid = "ff9d9d9d",
 }
 local SOLD = { soon = true, booked = true, paid = true }
-local SOLD_TICK = "|TInterface\\RaidFrame\\ReadyCheck-Ready:20|t"
 
 -- its text and color, one color for all of it, coins too
 local function StageText(item)
   if item.stage == "hand" and ns.sale and ns.sale.id == item.id then return Colored("ffffd100", "Listing now") end
   local color = STAGE_COLOR[(item.hold or item.guilds) and "ended" or item.stage]
-  if item.vendorPaysMore and not item.hold then color = "ffffcc66" end
   if not item.cheaper then return Colored(color, item.text) end
   color = UNDERCUT[item.cheaper.level][2]
   return Colored(color, (item.text:gsub("|cff%x%x%x%x%x%x(%d+)|r", "%1")))
 end
 
 local SELL_FILTERS = {
-  { name = "All", test = function(i) return i.stage ~= "bag" end },
+  { name = "To sell", test = function(i) return i.stage == "hand" end,
+    empty = "Nothing to sell. Take something out of the guild bank, or add your own from My bags." },
   { name = "Whose is it?", test = function(i) return i.stage == "unsure" end, hides = true },
-  { name = "To sell", test = function(i) return i.stage == "hand" end },
   { name = "Check your mail", test = function(i) return i.stage == "ended" end, hides = true },
   { name = "Listed", test = function(i) return i.stage == "listed" end },
   { name = "Undercut", test = function(i) return i.cheaper ~= nil end },
@@ -926,8 +953,8 @@ local SELL_FILTERS = {
 }
 
 local SELL_COLUMNS = {
-  { title = "", most = 26, text = function(i) return i.apart and SOLD_TICK or "" end },
-  ITEM, QTY, AFTER_CUT,
+  { title = "", most = 26, text = function(i) return i.stage == "hand" and " " or "" end }, -- room for the tick box
+  ITEM, QTY, AFTER_CUT, VENDOR,
   { title = "Time left", most = 60, align = "RIGHT",
     text = function(i) return i.stage == "listed" and i.left or "" end,
     sortBy = function(i) return i.stage == "listed" and i.ends or 0 end },
@@ -935,7 +962,7 @@ local SELL_COLUMNS = {
     text = function(i) return i.stage == "listed" and ChanceText(i.odds) or "" end,
     sortBy = function(i) return i.stage == "listed" and (i.odds and i.odds.chance or 0) or -1 end },
   { title = "Status", most = 330, text = StageText, sortBy = function(i) return i.text end },
-  DONOR,
+  ADVICE, DONOR,
 }
 
 local function SellFacts(rows)
@@ -963,18 +990,19 @@ local function AddMine(item)
     function() ns.AddMine(item) end)
 end
 
+local function AskDonate(item)
+  ns.Ask(("Donate %d x %s to the guild?"):format(item.qty, ns.Label(item.link)), function() ns.Donate(item) end)
+end
+
 local function IsUnsure(item) return item.stage == "unsure" end
-local function CanSell(item) return item.inBags > 0 and not item.hold end
+local function CanSell(item) return item.stage == "hand" and item.inBags > 0 and not item.hold end
 
 local SELL_ACTIONS = {
   { label = "Sell %s", title = "List it on the auction house",
     about = "You see the price first. Needs the auction house open.",
-    shows = function(item) return item.stage == "hand" and not ns.AtMerchant() end,
+    shows = function(item) return item.stage == "hand" end,
     ready = function(item) return CanSell(item) and ns.AtAuctionHouse() end,
     onClick = function(item) ns.StartSale(item.id) end },
-  { label = "Vendor %s", title = "Sell it to this vendor", about = "Buy it back to undo.",
-    shows = function(item) return item.stage == "hand" and ns.AtMerchant() end, ready = CanSell,
-    onClick = ns.VendorThis },
   { label = "Untrack", title = "Take it off this list", about = "The guild ledger still shows you took it.",
     shows = function(item) return item.stage == "hand" and not item.mine end, onClick = ns.Untrack },
   { label = "Untrack", title = "Take it off this list", about = "If it's listed, the auction stays up.",
@@ -991,21 +1019,19 @@ local SELL_ACTIONS = {
     onClick = function(item) AskStrike(item.strike, item.link) end },
 }
 
--- what you're selling and the rest of your bags, and what to say when there's nothing
+-- what you're selling, and the rest of your bags
 local function SellRows()
   local rows = ns.SellList()
-  local empty = #rows == 0 and "Nothing to sell. Take something out of the guild bank, or add your own from My bags."
-    or "Nothing here."
   for _, item in ipairs(ns.OtherItems()) do rows[#rows + 1] = item end
   for _, item in ipairs(rows) do
-    item.apart = SOLD[item.stage] or false
-    if item.link then item.worth = ns.Worth(item.link) end
     if Unlisted(item) then
+      Judge(item, 0)
       item.unit = item.worth.now
-      item.total = item.worth.afterCut and item.worth.afterCut * item.qty
+    elseif item.link then
+      item.worth = ns.Worth(item.link)
     end
   end
-  return rows, empty
+  return rows
 end
 
 local CANCEL = 118 -- how wide "Cancel (Open AH)" is
@@ -1015,7 +1041,7 @@ local function BuildSell(page)
   area:SetPoint("TOPLEFT", 0, -TOP)
   local _, RefreshPanel = BuildSalePanel(page)
 
-  local list = List(area, { columns = SELL_COLUMNS, tooltip = SellTooltip, tail = CANCEL,
+  local list = List(area, { columns = SELL_COLUMNS, hides = true, tooltip = SellTooltip, tail = CANCEL,
     setup = function(row)
       row.queued = Look.Check(row, function(on)
         ns.SetHold(row.item.id, not on)
@@ -1023,19 +1049,23 @@ local function BuildSell(page)
       end)
       row.queued:SetPoint("LEFT", PAD, 0)
       Hint(row.queued, "Ready to sell", "Untick to put it on hold.")
-      row.cancel = Button(row, "", CANCEL, function() ns.CancelAuction(row.item) end)
-      row.cancel:SetPoint("LEFT", row.tail)
-      row.cancel:SetMotionScriptsWhileDisabled(true)
-      Hint(row.cancel, "Cancel the auction",
-        "It stays on this list, ready to sell again at a new price. You lose the deposit.")
+      row.cancel = RowButton(row, "", CANCEL, "Cancel the auction",
+        "It goes back on your To sell list, for a new price. You lose the deposit.", ns.CancelAuction)
+      row.vendor = RowButton(row, "Vendor it", CANCEL, "Sell all of it to a vendor",
+        "Needs a vendor open. Buy it back to undo.", ns.VendorThis)
+      row.donate = RowButton(row, "Donate", CANCEL, "Give it to the guild",
+        "Goes in the guild ledger and on To sell, with you as the donor.", AskDonate)
     end,
     style = function(row, item)
       row:SetAlpha(item.stage == "paid" and 0.6 or 1)
       row.queued:SetShown(item.stage == "hand")
-      Look.SetChecked(row.queued, not item.hold)
+      row.queued:SetChecked(not item.hold)
       row.cancel:SetShown(item.canCancel or false)
       row.cancel:SetText(ns.AtAuctionHouse() and "Cancel" or "Cancel (Open AH)")
       Enable(row.cancel, ns.AtAuctionHouse())
+      row.vendor:SetShown(item.stage == "hand" and item.vendor > 0)
+      Enable(row.vendor, ns.AtMerchant() and CanSell(item))
+      row.donate:SetShown(item.stage == "bag" and not item.guilds)
     end })
   function list.id(item)
     return item.stage .. (item.auction or item.sale and item.sale.t or "") .. (item.id or item.key)
@@ -1072,9 +1102,10 @@ local function BuildSell(page)
     area:SetPoint("BOTTOMRIGHT", 0, panel)
     if ns.sale then list.picked = "hand" .. ns.sale.id end
 
-    local rows, empty = SellRows()
+    local rows = SellRows()
     SayTop(SellFacts(rows))
-    local width, height = list.Show((Filter(rows)), empty, opened)
+    local items, filter = Filter(rows)
+    local width, height = list.Show(items, filter.empty or "Nothing here.", opened)
     if ns.sale then ShowActions(false) else ShowActions(list.item) end
     return width, height + TOP + panel
   end
@@ -1178,12 +1209,12 @@ local function StyleLedgerRow(row, item)
 end
 
 -- newest first: sales whose gold is still on the way, then the journal
-local function LedgerRows(side, guildKey)
+local function LedgerRows(side, books)
   local rows = {}
-  for _, r in ipairs((ns.OpenAuctions(side, guildKey))) do rows[#rows + 1] = r end
+  for _, r in ipairs((ns.OpenAuctions(side, books))) do rows[#rows + 1] = r end
   for i = #ns.db.journal, 1, -1 do
     local r = ns.db.journal[i]
-    if r.side == side and (side == "personal" or r.guild == guildKey) then rows[#rows + 1] = r end
+    if ns.InBooks(r, side, books) then rows[#rows + 1] = r end
   end
   return rows
 end
@@ -1236,8 +1267,8 @@ local function BuildLedger(page)
   end
 
   return function(opened)
-    local guildKey = ns.GuildKey()
-    local t = ns.Totals(side, guildKey)
+    local books = ns.Books(side)
+    local t = ns.Totals(side, books)
     local toll, facts = t.cut + t.fees, {}
     if toll > 0 then table.insert(facts, ns.Coins(toll) .. " Troll Toll") end
     if t.paid > 0 then table.insert(facts, ns.Coins(t.paid) .. " paid in") end
@@ -1246,7 +1277,7 @@ local function BuildLedger(page)
     ShowDebt(t.net - t.paid)
     for id, b in pairs(sides) do Look.Pick(b, id == side) end
 
-    local all, items = LedgerRows(side, guildKey), {}
+    local all, items = LedgerRows(side, books), {}
     for i, r in ipairs((Filter(all))) do
       if i > MOST_ROWS then break end
       items[i] = { row = r, link = ns.RowLink(r), icon = r.paid and COIN or nil, name = r.name, qty = r.qty }
@@ -1307,7 +1338,7 @@ end
 
 local ROWS, COLUMNS = ns.ROWS, ns.COLUMNS
 local CELL, GAP = 44, 6 -- from one square to the next, and how much of that is empty
-local GRID = 66 -- where the squares start
+local GRID = 32 -- where the squares start
 local CIRCLE = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
 
 -- a picture of a bank tab, laid out like the real one. returns fill(items, reserved, paint, focus) and its slots.
@@ -1619,23 +1650,23 @@ local function OrderButtons(page, x)
   for i = #ns.SORT_BY, 1, -1 do
     local by = ns.SORT_BY[i]
     first = Look.Choice(page, by, 64, function() ns.SetSortBy(by) end)
-    first:SetPoint("TOPRIGHT", page, "TOPLEFT", x - (#ns.SORT_BY - i) * 70, -34)
+    first:SetPoint("TOPRIGHT", page, "TOPLEFT", x - (#ns.SORT_BY - i) * 70, 0)
     buttons[by] = first
   end
   local label = Text(page)
   label:SetPoint("RIGHT", first, "LEFT", -8, 0)
   label:SetText("Inside a group, by")
   return function()
-    for by, b in pairs(buttons) do Look.Pick(b, by == ns.db.settings.sortBy) end
+    for by, b in pairs(buttons) do Look.Pick(b, by == ns.GuildSettings().sortBy) end
   end
 end
 
--- the bank tab that's being sorted, the one you clicked, or the one the bank shows. a locked one only if you clicked it
-local function SortedTab(bankTabs, clicked)
+-- the bank tab that's being sorted, the one you picked, or the one the bank shows. a locked one only if you picked it
+local function SortedTab(bankTabs)
   local sorting, first = ns.Sorting(), nil
-  local want = sorting and sorting.tab or clicked or GetCurrentGuildBankTab()
+  local want = sorting and sorting.tab or bankTab ~= "All" and bankTab or GetCurrentGuildBankTab()
   for _, t in ipairs(bankTabs) do
-    if t.tab == want and (t.tab == clicked or not t.locked) then return t end
+    if t.tab == want and (t.tab == bankTab or not t.locked) then return t end
     if not t.locked then first = first or t end
   end
   return first or bankTabs[1]
@@ -1650,7 +1681,7 @@ local function BuildSort(page)
   local right = left + COLUMNS * CELL - GAP
   local Fill, cells = Grid(page, left)
   local title = Text(page, "label")
-  title:SetPoint("LEFT", page, "TOPLEFT", left, -46)
+  title:SetPoint("LEFT", page, "TOPLEFT", left, -12)
   title:SetText("After sorting")
   local ShowOrder = OrderButtons(page, right)
   local empty = Text(page, "off")
@@ -1700,10 +1731,7 @@ local function BuildSort(page)
     end)
   end
 
-  local clicked -- the bank tab you clicked
-  local ShowTabs = TabRow(page, function(tab) clicked = tab end, function(t)
-    return t.locked and "Preview only. Your rank can't move items in this tab." or nil
-  end)
+  local function About(t) return t.locked and "Preview only. Your rank can't move items in this tab." or nil end
 
   return function(opened)
     if opened then
@@ -1712,14 +1740,14 @@ local function BuildSort(page)
     end
     local nothing, strip = Mark()
     local sorting, bankTabs = ns.Sorting(), ns.BankTabs()
-    local tab = SortedTab(bankTabs, clicked)
+    local tab = SortedTab(bankTabs)
     view.tab = tab
     preview = tab and ns.SortPreview(tab.tab)
-    ShowTabs(bankTabs, tab and tab.tab)
+    ShowBankTabs(bankTabs, tab and tab.tab, About)
     Draw(opened)
     ShowPaint(preview ~= nil)
     ShowOrder()
-    reset:SetShown(ns.db.settings.sortOrder ~= nil)
+    reset:SetShown(ns.GuildSettings().sortOrder ~= nil)
     Enable(reset, not sorting)
     empty:SetText(nothing and (ns.AtBank() and "Loading the guild bank..." or "Open the guild bank to sort it.") or "")
     go:SetText(sorting and "Stop" or "Sort this tab")
@@ -1792,7 +1820,7 @@ local function BuildDataPage(page)
   local function House(label, field)
     local box = Row(label, Look.Number(page, 60, function(n)
       if n > 0 and n ~= ns.HouseNumber(field) then
-        ns.SetKey(field, n)
+        ns.SetHouse(field, n)
         Refresh()
       end
     end))
@@ -1808,6 +1836,7 @@ local function BuildDataPage(page)
       or Colored("ffff6666", "The game won't say. Pick your realm type above."))
   end)
   find:SetPoint("LEFT", faction, "RIGHT", 150, 0)
+  Hint(find, "Find my auction house", "Each of your characters has its own.")
   note = Line("body", "", 28)
 
   local forget = Button(page, "Forget keys", 110, function()
@@ -1846,22 +1875,131 @@ local function BuildDataPage(page)
   return Refresh
 end
 
--- its own page: the names come from the bank, and the game's Defaults button can't reach it
-local function BuildTabsPage(page)
-  local empty = Text(page)
-  empty:SetPoint("TOPLEFT", 10, -10)
+-- what's kept for each guild, also the ones you left. the game's Defaults button can't reach this page
+local function BuildGuildsPage(page)
+  local picked, choices, Refresh = nil, {}, nil
+  local none, body = Text(page), CreateFrame("Frame", nil, page)
+  none:SetPoint("TOPLEFT", 10, -10)
+  none:SetText("No guild yet.")
+  body:SetSize(600, 400)
+
+  local y = 0
+  local function Row(label)
+    local t, value = Text(body, "label"), Text(body)
+    t:SetPoint("TOPLEFT", 10, y)
+    t:SetText(label)
+    value:SetPoint("LEFT", t, "LEFT", 130, 0)
+    y = y - 24
+    return value, t
+  end
+  local ruleset, who, saved, selling, owed = Row("Ruleset"), Row("Your characters"), Row("Ledger rows"), Row("Selling"),
+    Row("You owe")
+  local paid = Button(body, "Paid", 60, function()
+    local copper = ns.OwedToGuild(picked)
+    ns.Ask(("Did you give %s the %s?"):format(picked, ns.Coins(copper)), function()
+      ns.RecordPayment(copper, picked)
+      Refresh()
+    end)
+  end)
+  paid:SetPoint("LEFT", owed, "RIGHT", 12, 0)
+  Hint(paid, "Paid", "You left, so the button at the guild bank can't do it.")
+
+  local noTabs = Row("Protected tabs")
   local boxes = {} -- one for each tab the bank can have
   for tab = 1, MAX_GUILDBANK_TABS or 8 do
-    local box = Look.Check(page, function(on) ns.ProtectTab(tab, on) end)
-    box:SetPoint("TOPLEFT", 10, 18 - tab * 28)
-    box.name = Text(box, "label")
-    box.name:SetPoint("LEFT", box, "RIGHT", 8, 0)
+    local box = Look.Check(body, function(on) ns.ProtectTab(tab, on, picked) end)
+    box:SetPoint("TOPLEFT", tab % 2 == 1 and 136 or 360, y + 30 - math.floor((tab - 1) / 2) * 26)
+    box.name = Text(box)
+    box.name:SetPoint("LEFT", box, "RIGHT", 6, 0)
     Hint(box, "Protected", "Never sold, never sorted.")
     boxes[tab] = box
   end
-  return function()
-    local known = ns.KnownTabs()
-    empty:SetText(#known == 0 and "Open the guild bank once to see its tabs." or "")
+  y = y - 88
+
+  local last, label = Row("Backup")
+  local keep = Look.Check(body, function(on) ns.db.guilds[picked].backup = on end)
+  keep:SetPoint("LEFT", label, "LEFT", 126, 0)
+  if ns.HasHelper() then last:SetPoint("LEFT", keep, "RIGHT", 6, 0) else keep:Hide() end
+  Hint(keep, "Backup", "A copy of its books in your Documents, after you log out.")
+  y = y - 8
+  local function PutBack(text)
+    local backup = ns.ReadBackup(text)
+    if not backup then ns.Print("That's not a whole backup.") return end
+    local from, lost = ns.BackupFrom(backup), ns.NotInBackup(backup)
+    local ask = "%s goes back to how it was on %s."
+    if from then
+      ask = "Take over the books of %s, as of %s, from %s?\nThey still have the items to sell, and the guild's gold."
+    end
+    if lost > 0 then ask = ask .. "\n" .. Colored("ffff9966", "Newer ledger rows that go away: " .. lost) end
+    ns.Ask(ask:format(backup.guild, date("%b %d, %H:%M", backup.t), from), function()
+      ns.PutBack(backup)
+      picked = backup.guild
+      Refresh()
+    end)
+  end
+  local restore = Button(page, "Restore / add guild data", 190, function()
+    ns.PasteText("Paste a backup here.", PutBack)
+  end)
+  restore:SetPoint("TOPLEFT", body, "TOPLEFT", 8, y)
+  Hint(restore, "Restore / add guild data",
+    "From a backup, yours or somebody else's.\nYours are in Documents\\Sweaty Guild Accountant.")
+  local copy = Button(body, "Copy backup", 110, function()
+    ns.CopyText(ns.BackupText(picked), "Ctrl+C, then paste it in a file.")
+  end)
+  copy:SetPoint("LEFT", restore, "RIGHT", 4, 0)
+  Hint(copy, "Copy backup", "To keep, or for whoever does the books next. Only has what's the guild's.")
+  local undo = Button(body, "Undo restore", 110, function() PutBack(ns.db.undo[picked].text) end)
+  undo:SetPoint("LEFT", copy, "RIGHT", 4, 0)
+  local renamed = Button(body, "It has a new name", 150, function() ns.AskRenamed(picked) end)
+  renamed:SetPoint("LEFT", undo, "RIGHT", 4, 0)
+  Hint(renamed, "It has a new name", "The same guild as the one you're in now? Then its books move along.")
+
+  local function Choose(names)
+    local x, top = 8, -8
+    for i, name in ipairs(names) do
+      choices[i] = choices[i] or Look.Plain(Look.Choice, page, name, 100, function(self)
+        picked = self.guild
+        Refresh()
+      end)
+      local b = choices[i]
+      b.guild = name
+      Look.Fit(b, name)
+      if x > 8 and x + b:GetWidth() > 600 then x, top = 8, top - 26 end
+      b:SetPoint("TOPLEFT", x, top)
+      Look.Pick(b, name == picked)
+      x = x + b:GetWidth() + 2
+    end
+    for i, b in ipairs(choices) do b:SetShown(names[i] ~= nil) end
+    body:SetPoint("TOPLEFT", 0, top - 40)
+  end
+
+  function Refresh(opened)
+    local current, names = select(2, ns.Guild()), {}
+    for name in pairs(ns.db.guilds) do names[#names + 1] = name end
+    table.sort(names)
+    if opened or not ns.db.guilds[picked or ""] then picked = current or names[1] end
+    none:SetShown(not picked)
+    body:SetShown(picked ~= nil)
+    Choose(names)
+    local guild = ns.db.guilds[picked or ""]
+    if not guild then return end
+
+    ruleset:SetText(guild.rules or "?")
+    local list = {}
+    for char, isIn in pairs(ns.MembersOf(picked)) do list[#list + 1] = char .. (isIn and "" or " (left)") end
+    table.sort(list)
+    who:SetText(table.concat(list, ", "))
+    local n, first = ns.RowsOf(picked)
+    saved:SetText(n > 0 and ("%d, since %s"):format(n, date("%b %d", first)) or "None yet")
+    local hand, listed = 0, 0
+    for _, lot in ipairs(guild.lots) do hand, listed = hand + lot.hand, listed + lot.listed end
+    selling:SetText(("%d to sell, %d listed"):format(hand, listed))
+    local copper = ns.OwedToGuild(picked)
+    owed:SetText(copper < 0 and "Nothing, it owes you " .. ns.Coins(-copper) or ns.Coins(copper))
+    paid:SetShown(copper > 0 and picked ~= current)
+
+    local known = ns.KnownTabs(picked)
+    noTabs:SetText(#known == 0 and "Open the guild bank once to see its tabs." or "")
     for _, box in ipairs(boxes) do box:Hide() end
     for _, t in ipairs(known) do
       local box = boxes[t.tab]
@@ -1869,8 +2007,22 @@ local function BuildTabsPage(page)
       box.name:SetText(t.name)
       box:SetChecked(t.protected)
     end
+
+    local made = SweatyGuildAccountantBackups and SweatyGuildAccountantBackups[picked]
+    keep:SetChecked(guild.backup)
+    last:SetText(not ns.HasHelper() and "Only by hand. The GitHub version can do it for you."
+      or made and "Last one " .. Since(made) or "None yet. It's made after you log out.")
+    undo:SetShown(ns.db.undo[picked] ~= nil)
+    renamed:SetShown(ns.CanRename(picked))
   end
+  return Refresh
 end
+
+local PAGES = {
+  { "bank", "Guild bank", BuildBank, BANK_FILTERS }, { "sell", "Selling", BuildSell, SELL_FILTERS },
+  { "ledger", "Ledger", BuildLedger, LEDGER_FILTERS }, { "report", "Report", BuildReport },
+  { "sort", "Sort bank", BuildSort },
+}
 
 local category
 local comeBack = false -- the window was open, so it returns when you close the settings
@@ -1899,23 +2051,34 @@ ns.On("ADDON_LOADED", function(name)
     local setting = Setting(id, Settings.VarType.Number, label, default, get, function(n) set(math.floor(n + 0.5)) end)
     Settings.CreateSlider(category, setting, options, about)
   end
+  -- every page and its filters: "sell:Listed" = Selling: Listed
+  local function PageChoices(none)
+    local choices = Settings.CreateControlTextContainer()
+    if none then choices:Add("none", "None") end
+    for _, page in ipairs(PAGES) do
+      local id, label, _, filters = unpack(page)
+      if not filters then choices:Add(id, label) end
+      for _, filter in ipairs(filters or {}) do
+        choices:Add(id .. ":" .. filter.name, label .. ": " .. filter.name)
+      end
+    end
+    return choices:GetData()
+  end
   local saved, defaults = ns.db.settings, ns.DEFAULTS
 
   Header("Selling")
   Slider("UNDERCUT", "Undercut by", "%d%%", "0 matches the lowest price.", 0, 50, defaults.undercut,
     function() return saved.undercut end, function(n) saved.undercut = n end)
+  Settings.CreateDropdown(category, Setting("UNDERCUT_MOST", Settings.VarType.Number, "Undercut at most",
+    defaults.undercutMost, function() return saved.undercutMost end, function(n) saved.undercutMost = n end),
+    function()
+      local choices = Settings.CreateControlTextContainer()
+      for _, most in ipairs({ 1000, 2500, 5000, 10000, 20000, 50000, 100000 }) do choices:Add(most, ns.Coins(most)) end
+      choices:Add(0, "No limit")
+      return choices:GetData()
+    end, "Per item. The percentage never takes off more than this.")
   Check("BAIT", "Ignore bait prices", "Skips a few units listed cheap to trick you.", defaults.ignoreBait,
     function() return saved.ignoreBait end, function(on) saved.ignoreBait = on end)
-
-  Header("Looks")
-  Check("MINIMAP", "Minimap button", nil, true,
-    function() return not saved.minimap.hide end, function(on) ns.ShowMinimapButton(on) end)
-  if Look.Daylight() then
-    Check("DAYLIGHT", "Match DaylightUI", nil, defaults.daylight,
-      function() return saved.daylight end, function(on) ns.UseDaylight(on) end)
-  end
-
-  Header("Undercut and bait limits")
   for _, limit in ipairs(ns.LIMITS) do
     local id = limit.id
     Slider(id:upper(), limit.label, limit.shownAs, limit.about, limit.low, limit.high, defaults.limits[id],
@@ -1925,10 +2088,35 @@ ns.On("ADDON_LOADED", function(name)
         ns.SettingsChanged()
       end)
   end
-  layout:AddInitializer(CreateSettingsButtonInitializer("Limits", "Reset to defaults", function()
-    ns.ResetLimits()
+  layout:AddInitializer(CreateSettingsButtonInitializer("Selling", "Reset to defaults", function()
+    ns.ResetSelling()
     ns.SettingsChanged()
-  end, "Only the limits above.", true))
+  end, "Everything under Selling.", true))
+
+  Header("Auto-open")
+  local function OpenOn(place, label, about, none)
+    Settings.CreateDropdown(category, Setting("OPEN_ON_" .. place:upper(), Settings.VarType.String, label,
+      defaults.openOn[place], function() return saved.openOn[place] end, function(on) saved.openOn[place] = on end),
+      function() return PageChoices(none) end, about)
+  end
+  local function AutoOpen(place, label, show, about)
+    Check("OPEN_" .. place:upper(), label, about, defaults.autoOpen[place],
+      function() return saved.autoOpen[place] end, function(on) saved.autoOpen[place] = on end)
+    OpenOn(place, show, "What it opens on.")
+  end
+  AutoOpen("guildBank", "Guild bank", "Show at the guild bank")
+  AutoOpen("bank", "Your bank", "Show at your bank", "If you have something to sell.")
+  AutoOpen("auctionHouse", "Auction house", "Show at the auction house", "If you have something to sell or listed.")
+  AutoOpen("vendor", "Vendors", "Show at vendors", "If you have something to sell.")
+  OpenOn("byHand", "Show when you open it", "None goes by where you are, or where you left off.", true)
+
+  Header("Looks")
+  Check("MINIMAP", "Minimap button", nil, true,
+    function() return not saved.minimap.hide end, function(on) ns.ShowMinimapButton(on) end)
+  if Look.Daylight() then
+    Check("DAYLIGHT", "Match DaylightUI", nil, defaults.daylight,
+      function() return saved.daylight end, function(on) ns.UseDaylight(on) end)
+  end
 
   local function Page(title, build)
     local page, Refresh = CreateFrame("Frame"), nil
@@ -1939,7 +2127,7 @@ ns.On("ADDON_LOADED", function(name)
     end
     Settings.RegisterCanvasLayoutSubcategory(category, page, title)
   end
-  Page("Protected bank tabs", BuildTabsPage)
+  Page("Data", BuildGuildsPage)
   Page("Blizzard auction data", BuildDataPage)
   Settings.RegisterAddOnCategory(category)
   SettingsPanel:HookScript("OnHide", function()
@@ -1954,7 +2142,7 @@ end)
 
 -- show values that changed somewhere else, like in chat
 function ns.SettingsChanged()
-  local ids = { "UNDERCUT", "MINIMAP", "DAYLIGHT" }
+  local ids = { "UNDERCUT", "UNDERCUT_MOST", "BAIT", "MINIMAP", "DAYLIGHT" }
   for _, limit in ipairs(ns.LIMITS) do ids[#ids + 1] = limit.id:upper() end
   for _, id in ipairs(ids) do Settings.NotifyUpdate("SWEATYGUILDACCOUNTANT_" .. id) end
 end
@@ -1965,11 +2153,6 @@ function ns.OpenSettings()
   if comeBack then window:Hide() end
   Settings.OpenToCategory(category:GetID())
 end
-
-local PAGES = {
-  { "bank", "Guild bank", BuildBank }, { "sell", "To sell", BuildSell },
-  { "ledger", "Ledger", BuildLedger }, { "report", "Report", BuildReport }, { "sort", "Sort bank", BuildSort },
-}
 
 local dataButton
 tinsert(UISpecialFrames, "SweatyGuildAccountantFrame") -- escape closes it
@@ -2010,15 +2193,16 @@ local function Create()
   end)
   local p = ns.db.settings.position or { "CENTER", "CENTER", 0, 0 }
   window:SetPoint(p[1], UIParent, p[2], p[3], p[4])
+  ShowBankTabs = BankTabs(window)
 
   for i, page in ipairs(PAGES) do
-    local id, label, build = page[1], page[2], page[3]
+    local id, label, build, filters = unpack(page)
     local frame = CreateFrame("Frame", nil, window)
     frame:SetPoint("TOPLEFT", SIDE, -ABOVE)
     frame:SetPoint("BOTTOMRIGHT", -SIDE, BELOW)
     local button = Look.Choice(window, label, 110, function() ns.ShowTab(id) end, true)
     button:SetPoint("TOPLEFT", SIDE + (i - 1) * 114, -32)
-    tabs[id] = { frame = frame, button = button, refresh = build(frame) }
+    tabs[id] = { frame = frame, button = button, refresh = build(frame), filters = filters }
   end
   local line = Look.Line(window)
   line:SetPoint("BOTTOMLEFT", SIDE, BELOW)
@@ -2041,11 +2225,13 @@ function ns.Refresh(opened)
   dataButton:SetShown(ns.HasHelper())
   Look.Fit(dataButton, (ns.CanLoadData() and "Get new auction data" or "Reload for auction data")
     .. (t and (" (%s)"):format(Since(t)) or ""))
+  if current ~= "bank" and current ~= "sort" then ShowBankTabs({}) end
   local width, height = tabs[current].refresh(opened)
   Fit(width, height, opened)
 end
 
-function ns.ShowTab(id)
+-- filter = the name of one of its filters, or nil for the one you were on
+function ns.ShowTab(id, filter)
   if not window then
     local daylight = Look.Choose(ns.db.settings.daylight)
     local ok, err = pcall(Create)
@@ -2060,11 +2246,16 @@ function ns.ShowTab(id)
       error(err, 0)
     end
   end
+  local filters = tabs[id].filters
+  for _, f in ipairs(filters or {}) do if f.name == filter then filters.on, filters.stay = f, true end end
   current = id
   if window:IsShown() then Pin() end
   window:Show()
   ns.Refresh(true)
 end
+
+-- on what you picked for this place in the settings
+function ns.OpenOn(place) ns.ShowTab(ns.db.settings.openOn[place]:match("(%a+):?(.*)")) end
 
 -- make the window again, after a change to how it looks
 function ns.RedrawWindow()
@@ -2084,6 +2275,7 @@ end
 
 function ns.ToggleWindow()
   if window and window:IsShown() then window:Hide() return end
+  if ns.db.settings.openOn.byHand ~= "none" then ns.OpenOn("byHand") return end
   local selling = ns.AtAuctionHouse() or ns.AtMerchant()
   ns.ShowTab(ns.AtBank() and "bank" or selling and "sell" or current)
 end

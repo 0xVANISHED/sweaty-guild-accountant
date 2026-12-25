@@ -45,7 +45,8 @@ root = pathlib.Path(tempfile.mkdtemp())
 addons, saved = root / "AddOns", root / "WTF" / "Account" / "ME" / "SavedVariables"
 data = addons / "SweatyGuildAccountant_Data"
 spares = [addons / f"SweatyGuildAccountant_Data{i}" for i in range(1, 9)]
-for folder in (data, addons / "SweatyGuildAccountant_Database", saved):
+out = root / "Documents" / "Sweaty Guild Accountant"
+for folder in (data, addons / "SweatyGuildAccountant_Database", saved, out.parent):
     folder.mkdir(parents=True)
 for file in ("SweatyGuildAccountant_Data.toc", "Data.lua", "Status.lua"):
     shutil.copy(tools.parent / file, data)
@@ -58,7 +59,8 @@ def settings(**keys):
 
 def run():
     r = subprocess.run([pwsh, "-NoProfile", "-File", tools / "auction-data.ps1", "-StateFolder", root / "state", "-DataFolder", data,
-                        "-WtfFolder", root / "WTF", "-TokenUrl", url + "/token", "-ApiUrl", url], capture_output=True, text=True)
+                        "-WtfFolder", root / "WTF", "-TokenUrl", url + "/token", "-ApiUrl", url], capture_output=True, text=True,
+                       env={**os.environ, "HOME": str(root)})
     status = (data / "Status.lua").read_text()
     for key in ("right", "wrong"):
         assert key not in r.stdout + r.stderr + status, "a key got printed"
@@ -96,7 +98,7 @@ try:
     blizzard["houses"] = {"114/commodities": [stack(1, 10, 20, 100), stack(2, 10, 5, 90), stack(3, 10, 7, 200), stack(4, 10, 3, 80, "SHORT")],
                           "114": [gear(5, 20, 9000, (7, 3)), gear(6, 21, 50)], "117": [gear(9, 20, 30000, (7, 3))]}
     run()
-    expect((data / "Data.lua").read_text(), f"t = {now}", '["10"]="80,35,0,0"', '["20+3+7"]="9000,1,0,0"', '["20+3+7"]="30000,1,0,0"')
+    expect((data / "Data.lua").read_text(), f"[114] = {{ t = {now}", f"[117] = {{ t = {now}", '["10"]="80,35,0,0"', '["20+3+7"]="9000,1,0,0"', '["20+3+7"]="30000,1,0,0"')
     assert all("/114" in path or "/117" in path for path in blizzard["asked"]), blizzard["asked"]
     assert all("namespace=dynamic-forever-us" in path for path in blizzard["asked"]), blizzard["asked"]
     print("ok    writes the lowest price and how many are listed, for your houses")
@@ -119,13 +121,63 @@ try:
     assert (data / "Data.lua").read_text() == text
     print("ok    copies for the button, and leaves the data alone without a newer one")
 
+    # it used to call them faction and neutral. those numbers carry on, next to the house of a new character
+    state = root / "state"
+    for kind in ("items", "commodities"):
+        (state / f"114-{kind}.tsv").rename(state / f"faction-{kind}.tsv")
+        (state / f"117-{kind}.tsv").rename(state / f"neutral-{kind}.tsv")
+    sales = (state / "sales.tsv").read_text()
+    (state / "sales.tsv").write_text(sales.replace("\t114-", "\tfaction-").replace("\t117-", "\tneutral-"))
+    settings(clientId="id", secret="right", faction=114, neutral=117, houses="124")
+    blizzard["t"], blizzard["asked"] = now + 7200, []
+    blizzard["houses"] = {"114/commodities": [stack(1, 10, 10, 100)], "124/commodities": [stack(11, 10, 3, 700)]}
+    run()
+    faction, neutral, new = (data / "Data.lua").read_text().split("] = {")[1:]
+    expect(faction, '["10"]="100,10,15,120"')
+    expect(neutral, '["20+3+7"]="0,0,1,120"')
+    expect(new, f"t = {now + 7200}", '["10"]="700,3,0,0"', "feed.houses[114], feed.houses[117]")
+    assert len(blizzard["asked"]) == 6 and not list(state.glob("faction*")) and "faction" not in (state / "sales.tsv").read_text()
+    print("ok    one more character's auction house, and the sales so far stay")
+
+    # a second WoW account: no keys of its own, and played last
+    other = root / "WTF" / "Account" / "OTHER" / "SavedVariables"
+    other.mkdir(parents=True)
+    (other / "SweatyGuildAccountant_Data.lua").write_text('\nSweatyGuildAccountantKeys = {\n["region"] = "us",\n["houses"] = "110 114",\n}\n')
+    os.utime(other / "SweatyGuildAccountant_Data.lua", (time.time() + 60,) * 2)
+    blizzard["t"], blizzard["asked"] = now + 10800, []
+    expect(run(), "Fetched a newer copy")
+    assert {path.split("?")[0].split("/auctions/")[1].split("/")[0] for path in blizzard["asked"]} == {"110", "114", "117", "124"}, blizzard["asked"]
+    print("ok    two WoW accounts: the keys of the one, the auction houses of both")
+
     # the lua tests save a made up ledger where you tell them to
     subprocess.run([sys.executable, pathlib.Path(__file__).parent / "run.py", saved / "SweatyGuildAccountant.lua"], check=True, capture_output=True)
-    out = root / "Documents"
     r = subprocess.run([pwsh, "-NoProfile", "-File", tools / "export-ledger.ps1", "-WtfFolder", root / "WTF", "-OutFolder", out], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
-    books = list(out.glob("*.xlsx"))
-    assert len(books) == 2, [f.name for f in out.iterdir()]
+    books = list(out.glob("*/*.xlsx"))
+    assert sorted(f"{b.parent.name}/{b.name}" for b in books) == [
+        "Test Guild/My personal ledger.xlsx", "Test Guild/Test Guild guild ledger.xlsx"], list(out.rglob("*"))
+    backup, = out.glob("Test Guild/Backups/*, 10 rows.txt")
+    assert backup.read_text().startswith("SweatyGuildAccountant:")
+    assert len(list(out.glob("Test Guild/*.txt"))) == 3 and not list(out.glob("*.*")), list(out.rglob("*"))
+    saves = saved / "SweatyGuildAccountant.lua", other / "SweatyGuildAccountant.lua"
+    saves[1].write_text(saves[0].read_text().replace("Test Guild", "Other Guild"))
+    export = [pwsh, "-NoProfile", "-File", tools / "export-ledger.ps1", "-WtfFolder", root / "WTF", "-OutFolder", out]
+    subprocess.run(export, check=True, capture_output=True)
+    assert len(list(out.glob("Test Guild/*.*"))) == 5 and len(list(out.glob("Other Guild/*.*"))) == 5, list(out.rglob("*"))
+    shutil.copy(*saves)
+    subprocess.run(export, check=True, capture_output=True)
+    assert (out / "Test Guild" / "Test Guild guild ledger (other account).xlsx").exists() and len(list(out.glob("Test Guild/*.*"))) == 10
+    assert len(list(out.glob("Test Guild/Backups/*"))) == 2, "one of each"
+    print("ok    two WoW accounts: both get their spreadsheets, also in the same guild")
+
+    # the game gets told how old the last backup is, also when there's nothing new to write
+    made = int(backup.stat().st_mtime)
+    assert made < time.time() - 86400, "when the game saved it, not when we did"
+    for _ in range(2):
+        run()
+        expect((data / "Status.lua").read_text(), "FeedStatus = {", f'SweatyGuildAccountantBackups = {{ ["Other Guild"] = {made}, ["Test Guild"] = {made} }}')
+    assert (spares[0] / "Status.lua").read_text() == (data / "Status.lua").read_text()
+    print("ok    backups, and how old they are")
     cells = ""
     for book in books:
         with zipfile.ZipFile(book) as z:
@@ -136,7 +188,7 @@ try:
                     cells += z.read(name).decode()
     expect(cells, "Copper Ore", "Blade &lt;1&gt;")
     assert "not this" not in cells
-    print("ok    turns the ledger into two spreadsheets")
+    print("ok    turns the ledger into two spreadsheets, in the guild's own folder")
 
     # only windows can schedule, so skip that line
     stop = f"function Unregister-ScheduledTask {{}}; & '{tools / 'auction-data.ps1'}' -Remove -StateFolder '{root / 'state'}' -DataFolder '{data}'"

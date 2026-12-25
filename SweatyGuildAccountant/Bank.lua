@@ -75,10 +75,13 @@ local function BankCounts()
   return all, protected
 end
 
-function ns.ProtectTab(tab, on)
-  local guild, sorting = ns.Guild(), ns.Sorting()
+-- of this guild, or another one of yours
+function ns.ProtectTab(tab, on, guildKey)
+  local guild, sorting = guildKey and ns.db.guilds[guildKey] or ns.Guild(), ns.Sorting()
   if not guild then return end
-  if on and sorting and sorting.tab == tab then ns.StopSort("That tab is protected now, so sorting stopped.") end
+  if on and sorting and sorting.tab == tab and guild == ns.Guild() then
+    ns.StopSort("That tab is protected now, so sorting stopped.")
+  end
   guild.protected[tab] = on or nil
   if ready then protectedBase = select(2, BankCounts()) end
   ns.ForgetDonors()
@@ -135,9 +138,9 @@ end
 -- sorting moves things around, so what was in a square back then says nothing any more
 function ns.ForgetSteps(tab) steps[tab] = nil end
 
--- the tabs of this guild's bank as last seen: { { tab, name, protected } }
-function ns.KnownTabs()
-  local guild, list = ns.Guild(), {}
+-- the tabs of a guild's bank as last seen: { { tab, name, protected } }
+function ns.KnownTabs(guildKey)
+  local guild, list = guildKey and ns.db.guilds[guildKey] or ns.Guild(), {}
   for tab = 1, TABS do
     local name = guild and guild.tabs[tab]
     if name then list[#list + 1] = { tab = tab, name = name, protected = IsProtected(guild, tab) } end
@@ -145,10 +148,17 @@ function ns.KnownTabs()
   return list
 end
 
--- does your guild have a bank? the window only opens by itself if it does
-function ns.HasBank()
+local function HasBank()
   local guild = ns.Guild()
   return guild ~= nil and (next(guild.tabs) ~= nil or (GetNumGuildBankTabs() or 0) > 0)
+end
+
+-- the window opens by itself where you ticked it in the settings, on the page and filter you picked there, but never
+-- without a guild bank. true if it did
+function ns.AutoOpen(place)
+  if not ns.db.settings.autoOpen[place] or not HasBank() then return false end
+  ns.OpenOn(place)
+  return true
 end
 
 -- guild.bank[tab] = { t, locked, items = { [slot] = { link, qty } } }: the bank as you last saw it, to look at when
@@ -274,7 +284,7 @@ local oneSided = {} -- [key] = since when only one side has changed
 -- reserved square: not for sale
 local function TookOut(link, qty, supplies)
   local rest = qty - supplies
-  if ns.db.settings.autoTag and rest > 0 then
+  if ns.GuildSettings().autoTag and rest > 0 then
     ns.AddLot(link, rest)
     ns.Print("%d x %s added to To sell.", rest, ns.Label(link))
     rest = 0
@@ -679,7 +689,7 @@ function ns.ResolveDonors()
   for _, lot in ipairs(lots) do
     lot.madeBy = lot.madeBy or ns.Maker(lot.link) -- saved, they may leave the guild
     local found, donor
-    if lot.char == ns.Me() then
+    if lot.char == ns.Me() and not lot.donated then
       found, donor = FromLog(withdrawals, { key = lot.key, qty = lot.taken, t = lot.t }, used, true)
     end
     if lot.donorSet then
@@ -763,7 +773,9 @@ end
 local function TakenToSell(guild)
   local taken = {}
   for _, list in ipairs({ guild.lots, guild.struck }) do
-    for _, lot in ipairs(list) do taken[lot.key] = (taken[lot.key] or 0) + lot.taken - lot.returned end
+    for _, lot in ipairs(list) do
+      if not lot.donated then taken[lot.key] = (taken[lot.key] or 0) + lot.taken - lot.returned end
+    end
   end
   return taken
 end
@@ -842,11 +854,7 @@ local function StartAsking()
 end
 
 local poppedUp = false -- in this visit
-local function PopUp()
-  if poppedUp or not ns.HasBank() then return end
-  poppedUp = true
-  ns.ShowTab("bank")
-end
+local function PopUp() poppedUp = poppedUp or ns.AutoOpen("guildBank") end
 
 local function SetBaseline()
   if not isOpen then return end

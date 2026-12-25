@@ -8,8 +8,6 @@ local atAuctionHouse, atMerchant = false, false
 function ns.AtAuctionHouse() return atAuctionHouse end
 function ns.AtMerchant() return atMerchant end
 
-local function FindAuction(id) return ns.Find(ns.db.auctions, id) end
-
 -- the game only lets addons bug the auction house every so often
 local waiting = {}
 function ns.WhenReady(fn)
@@ -78,8 +76,8 @@ local function GuildShare(key, qty, posted)
   local missing = ns.InHand(key) - (ns.BagCounts()[key] or 0)
   if missing <= 0 then return 0 end
   local share = 0
-  for _, lot in ipairs(ns.Guild().lots) do
-    if lot.key == key and lot.hand > 0 and posted > lot.t - 60 then
+  for _, lot in ipairs(ns.LotsInHand(key)) do
+    if posted > lot.t - 60 then
       if lot.tries > 0 then return 0, true end
       share = math.min(missing, qty)
     end
@@ -103,7 +101,7 @@ local function AddMissed(info)
     duration = hours * HOUR, t = posted, guildMax = guildMax, guess = true, unsure = unsure })
 
   local whose = "Added to your own ledger."
-  if unsure then whose = "Is it the guild's? Answer in To sell." end
+  if unsure then whose = "Is it the guild's? Answer in Selling." end
   if guildMax > 0 then whose = "Added to the guild ledger." end
   ns.Print("Found an auction: %d x %s. " .. whose, qty, ns.Label(link))
 end
@@ -114,10 +112,10 @@ local firstSeen = {}
 -- seconds: they may still be being booked
 local function FindMissed(live)
   local known, again = {}, false
-  for _, r in ipairs(ns.db.journal) do if r.auction then known[r.auction] = true end end
+  for _, r in ipairs(ns.db.journal) do if r.auction and r.char == ns.Me() then known[r.auction] = true end end
   for _, a in ipairs(ns.db.auctions) do
-    known[a.id] = true
-    local info = live[a.id]
+    known[a.id] = known[a.id] or a.char == ns.Me()
+    local info = a.char == ns.Me() and live[a.id]
     local price, qty = info and info.buyoutAmount, info and info.quantity or 1
     if price and qty > 1 and not a.guess and info.status ~= Enum.AuctionStatus.Sold then
       pricesAreTotals = math.abs(price - a.unit * qty) < math.abs(price - a.unit)
@@ -180,7 +178,7 @@ local function Items(n) return n == 1 and "1 item" or n .. " items" end
 local function SayUndercuts()
   local n = 0
   for _, row in ipairs(ns.SellList()) do if Risky(row.cheaper) then n = n + 1 end end
-  ns.Print(n == 0 and "Nobody is undercutting you." or "Undercut on %s, see To sell.", Items(n))
+  ns.Print(n == 0 and "Nobody is undercutting you." or "Undercut on %s, see Selling.", Items(n))
   ns.Changed()
 end
 
@@ -221,7 +219,7 @@ end
 local function Ended(a) return a.byYou and "Cancelled" or a.ends > time() + 60 and "Likely sold" or "Expired" end
 
 local function MarkEnded(id)
-  local a = FindAuction(id)
+  local a = ns.FindAuction(id)
   if a and (a.soldSoon or 0) < ns.Remaining(a) then
     a.ended = Ended(a)
     ns.Changed()
@@ -239,7 +237,8 @@ local function Compare()
   if FindMissed(live) then C_Timer.After(5, Compare) end
   local complete = C_AuctionHouse.HasFullOwnedAuctionResults()
   for _, a in ipairs(ns.db.auctions) do
-    local info, left = live[a.id], ns.Remaining(a)
+    local yours, left = a.char == ns.Me(), ns.Remaining(a)
+    local info = yours and live[a.id]
     if info and info.status == Enum.AuctionStatus.Sold then
       a.soldSoon, a.ended = left, nil
     elseif info then
@@ -249,7 +248,7 @@ local function Compare()
         watched[a.key] = { itemKey = info.itemKey, link = a.link, neutral = a.neutral or false,
           stacks = ns.Stackable(a.link) }
       end
-    elseif complete and a.char == ns.Me() and time() - a.t > 60 and (a.soldSoon or 0) < left then
+    elseif complete and yours and time() - a.t > 60 and (a.soldSoon or 0) < left then
       a.ended = a.ended or Ended(a)
     end
   end
@@ -261,7 +260,7 @@ ns.On("OWNED_AUCTIONS_UPDATED", Compare)
 ns.On("AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION", function(kind, _, id)
   if kind == Enum.AuctionHouseNotification.AuctionExpired then MarkEnded(id) end
   if kind ~= Enum.AuctionHouseNotification.AuctionSold then return end
-  local a = FindAuction(id)
+  local a = ns.FindAuction(id)
   -- a stack can sell in parts, and only the auction house knows how many went
   if a and a.qty == 1 then a.soldSoon, a.soldAt = 1, time() ns.Changed() end
   if atAuctionHouse then AskOwned() end
@@ -270,13 +269,13 @@ ns.On("AUCTION_HOUSE_AUCTIONS_EXPIRED", MarkEnded)
 
 -- AUCTION_CANCELED also comes when the last of a stack sells, so remember what you really cancelled, from
 -- here or any other window
-local cancelling = {} -- [id] = what to list again: a row's id on To sell
+local cancelling = {} -- [id] = what to list again: a row's id on Selling
 hooksecurefunc(C_AuctionHouse, "CancelAuction", function(id)
-  local a = FindAuction(id)
+  local a = ns.FindAuction(id)
   if a then a.byYou = true end
 end)
 ns.On("AUCTION_CANCELED", function(id)
-  local a = FindAuction(id)
+  local a = ns.FindAuction(id)
   if a and cancelling[id] then ns.SetRelist(cancelling[id], true) end
   if id then cancelling[id] = nil end
   MarkEnded(id)
@@ -289,12 +288,13 @@ local ADVICE = {
   vendor = "|cffffcc66Better to cancel and vendor it: that pays more.|r",
 }
 
-local SHORT_ADVICE = { relist = "relist", wait = "wait", bait = "wait", vendor = "vendor it" }
+local SHORT_ADVICE = { relist = "Relist", wait = "Wait", bait = "Wait", vendor = "Vendor it!" }
 
 local function CancelText(a, id)
   local left, cheaper = ns.Remaining(a), ns.Undercut(a)
-  local text = ("Cancel the auction of %d x %s?\nIt stays on your To sell list, %s.\nYou lose the %s deposit."):format(
-    left, ns.Label(a.link), ns.OnHold(id) and "on hold" or "ready to sell again", ns.Coins(a.deposit - a.refund))
+  local text = ("Cancel the auction of %d x %s?\nIt goes back on your To sell list, %s.\nYou lose the %s deposit.")
+    :format(left, ns.Label(a.link), ns.OnHold(id) and "on hold" or "ready to sell again",
+      ns.Coins(a.deposit - a.refund))
   if not cheaper then return text end
   local advice = ns.RelistAdvice(a, left, cheaper)
   text = text .. ("\n\nNew price: about %s each, was %s.\nAfter the cut: %s. A vendor pays %s."):format(
@@ -310,7 +310,7 @@ end
 
 -- the item stays tagged, and goes first in line once it's back
 function ns.CancelAuction(row)
-  local a = FindAuction(row.auction)
+  local a = ns.FindAuction(row.auction)
   if not a then return end
   if not atAuctionHouse or not C_AuctionHouse.CanCancelAuction(a.id) then
     ns.Print("You can't cancel that one right now.")
@@ -349,7 +349,7 @@ local function Relisting(key) return ns.Relisting(key) or ns.Relisting(ns.MineID
 -- (see ns.Undercut)
 function ns.AuctionStage(a)
   local stage, text = Stage(a)
-  local cheaper, look
+  local cheaper, look, advice
   if stage == "listed" then cheaper, look = ns.Undercut(a) end
   if cancelling[a.id] then
     text = "1 of 3, Cancelling"
@@ -358,11 +358,11 @@ function ns.AuctionStage(a)
   elseif cheaper then
     text = (cheaper.bait and "Bait? by " or "Undercut by ") .. ns.Coins(cheaper.by)
     if cheaper.tiers then text = ("%s (%d cheaper)"):format(text, cheaper.ahead) end
-    text = text .. ", " .. SHORT_ADVICE[ns.RelistAdvice(a, ns.Remaining(a), cheaper).best]
+    advice = SHORT_ADVICE[ns.RelistAdvice(a, ns.Remaining(a), cheaper).best]
   elseif look and text == "Listed" then
     text = "Listed (cheapest)"
   end
-  return stage, text, cheaper, look
+  return stage, text, cheaper, look, advice
 end
 
 -- say it in chat too, once for each auction
@@ -376,7 +376,7 @@ function ns.WarnUndercut()
       a.warned = Risky(cheaper) or nil
     end
   end
-  if new > 0 then ns.Print("|cffff9966Undercut on %s.|r See To sell.", Items(new)) end
+  if new > 0 then ns.Print("|cffff9966Undercut on %s.|r See Selling.", Items(new)) end
 end
 
 local function Pattern(text)
@@ -483,7 +483,7 @@ local function ReadInbox()
 end
 
 local function BookMails(books)
-  local sold, income = 0, 0
+  local sold, income, booked = 0, 0, #ns.db.journal
   for _, book in ipairs(books) do
     local seen, mails = book.seen, book.mails
     for i = 1, #mails - seen.n do
@@ -495,6 +495,15 @@ local function BookMails(books)
   if sold == 0 then return end
   ns.Print("Booked %d %s, %s after the cut. You owe the guild %s.", sold, sold == 1 and "sale" or "sales",
     ns.Coins(income), ns.Coins(math.max(0, ns.OwedToGuild())))
+  -- some of it can be from before you left a guild
+  local left = {}
+  for i = booked + 1, #ns.db.journal do
+    local guildKey = ns.db.journal[i].guild
+    if guildKey and guildKey ~= ns.GuildKey() then left[guildKey] = true end
+  end
+  for guildKey in pairs(left) do
+    ns.Print("You owe %s %s.", guildKey, ns.Coins(math.max(0, ns.OwedToGuild(guildKey))))
+  end
 end
 
 -- only shown. it gets booked when the gold arrives
@@ -675,8 +684,7 @@ function ns.VendorThis(row)
   if not atMerchant then return end
   local qty = math.min(row.inBags, ns.InHand(row.id))
   local each = ns.VendorPrice(row.link)
-  if qty < 1 then return end
-  if each <= 0 then ns.Print("Vendors don't buy %s.", ns.Label(row.link)) return end
+  if qty < 1 or each <= 0 then return end
   local text = ("Sell %d x %s to this vendor for %s?"):format(qty, ns.Label(row.link), ns.Coins(each * qty))
   local worth = ns.Worth(row.link)
   if worth.afterCut and worth.afterCut > each then

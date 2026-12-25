@@ -66,39 +66,44 @@ local function Purpose(class, sub, name, slot)
 end
 
 local order, place, preview = {}, {}, nil -- the groups from left to right, and [group] = 1 for the first
+local whose -- the guild that's from
 
 -- your order, and at the end the groups it doesn't have yet
 local function Arrange()
-  order, place, preview = {}, {}, nil
+  order, place, preview, whose = {}, {}, nil, ns.GuildSettings()
   local function Add(name)
     if not COLOR[name] or place[name] then return end
     order[#order + 1] = name
     place[name] = #order
   end
-  for _, name in ipairs(ns.db.settings.sortOrder or {}) do Add(name) end
+  for _, name in ipairs(whose.sortOrder or {}) do Add(name) end
   for _, group in ipairs(GROUPS) do Add(group[1]) end
 end
-ns.On("ADDON_LOADED", function(name) if name == "SweatyGuildAccountant" then Arrange() end end)
+-- the game tells you late which guild you're in
+local function CheckOrder() if whose ~= ns.GuildSettings() then Arrange() end end
 
 -- this group takes the place of that one, and that one makes room
 function ns.MoveGroup(name, target)
-  local from, to = place[name], place[target]
-  if from == to or ns.Sorting() then return end
+  CheckOrder()
+  local guild, from, to = ns.Guild(), place[name], place[target]
+  if not guild or from == to or ns.Sorting() then return end
   table.insert(order, to, table.remove(order, from))
-  ns.db.settings.sortOrder = order
+  guild.sortOrder = order
   Arrange()
   ns.Changed()
 end
 
 function ns.ResetGroups()
-  if ns.Sorting() then return end
-  ns.db.settings.sortOrder = nil
+  local guild = ns.Guild()
+  if not guild or ns.Sorting() then return end
+  guild.sortOrder = nil
   Arrange()
   ns.Changed()
 end
 
 -- what you can paint a square with: { { name, color } }
 function ns.Brushes()
+  CheckOrder()
   local list = { { name = ns.RESERVED, color = "ff5050" } }
   for _, name in ipairs(order) do list[#list + 1] = { name = name, color = COLOR[name] } end
   return list
@@ -108,8 +113,9 @@ end
 ns.SORT_BY = { "Value", "Rarity", "Type" }
 
 function ns.SetSortBy(by)
-  if ns.Sorting() then return end
-  ns.db.settings.sortBy, preview = by, nil
+  local guild = ns.Guild()
+  if not guild or ns.Sorting() then return end
+  guild.sortBy, preview = by, nil
   ns.Changed()
 end
 
@@ -128,7 +134,7 @@ end
 
 -- goes with the quest and raid stuff? what you said counts first
 local function IsSpecial(id)
-  local yours = ns.db.settings.special[id]
+  local yours = ns.GuildSettings().special[id]
   if yours ~= nil then return yours end
   return LooksSpecial(id)
 end
@@ -142,11 +148,11 @@ end
 
 -- in or out of the quest and raid stuff, if we got it wrong
 function ns.ToggleSpecial(link)
-  local id = ns.ItemID(link)
-  if not id or not C_Item.GetItemInfo(id) or ns.Sorting() then return end
+  local id, guild = ns.ItemID(link), ns.Guild()
+  if not id or not guild or not C_Item.GetItemInfo(id) or ns.Sorting() then return end
   local yours = not IsSpecial(id)
   if yours == LooksSpecial(id) then yours = nil end -- back to where it was
-  ns.db.settings.special[id], preview = yours, nil
+  guild.special[id], preview = yours, nil
   ns.Changed()
 end
 
@@ -170,7 +176,8 @@ local function Id(item) return item and item.id end
 -- [slot] = { id, key, link, icon, qty, locked, max, quality, group, color, order }. nil while it's still loading. what
 -- the guild keeps comes in a second table, so sorting never even sees it
 local function Read(tab)
-  local now, reserved, by = {}, {}, ns.db.settings.sortBy
+  CheckOrder()
+  local now, reserved, by = {}, {}, whose.sortBy
   for slot = 1, SLOTS do
     local icon, qty, locked, link = ns.BankSlot(tab, slot)
     if icon then

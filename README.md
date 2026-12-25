@@ -79,13 +79,15 @@ From source: copy `SweatyGuildAccountant` and `SweatyGuildAccountant_Data` into 
 
 Want something in a fixed spot? Pick a label next to the picture and paint squares with it. That type fills them first, the rest goes where there's room. Click the label again to let go of it, then drag a color to move all of it. **Auto-assign** paints the whole tab for you, **Reset** clears it, **Undo** takes back the last step. Each tab has its own paint. Locked and protected tabs only show a preview.
 
-**Reserved** squares are for what the guild keeps: never sold, never sorted, and taking something out of one by hand doesn't put it on **To sell**. What was in a square before you reserved it still gets sorted out. New deposits fill up from the left, so the right side works best.
+**Reserved** squares are for what the guild keeps: never sold, never sorted, and taking something out of one by hand doesn't put it on **Selling**. What was in a square before you reserved it still gets sorted out. New deposits fill up from the left, so the right side works best.
 
-**Guild bank** has a tab for each bank tab, with what's in it and what it's worth, also the ones you can't take from. **All** has everything. What's gray there is only to look at: protected, reserved or locked for your rank. **Vendor** also says how much less that is than the auction house, after the cut. Click it to sort by that.
+**Guild bank** shows what's in the bank and what it's worth. The bank tabs hang on the right side of the window, also the ones you can't take from. The one you pick counts for **Sort bank** too. **All** has everything. What's gray there is only to look at: protected, reserved or locked for your rank. **Vendor** also says how much less that is than the auction house, after the cut. Click it to sort by that. **Advice** says what to do with it. **Vendor it!** pays the same or more than an auction. **Vendor...?** is a close call: nearly as much, right away.
 
 **Report > Leaderboard** ranks whose items made the most, and who gave the most in all: sold or not, gold too.
 
 Away from the bank, **Guild bank** and **Sort bank** show the last known inventory, in a big orange border. Open the guild bank to update it.
+
+**Selling** opens on what's still to sell, with the same **Vendor** and **Advice** as the guild bank. **Status** says where it is: in your bags, in your own bank, or probably in the mail. Time left and sell chance are under **Listed**. At a vendor, **Vendor it** on a row sells it right there.
 
 Undercut auctions say by how much, in color:
 
@@ -96,13 +98,21 @@ Undercut auctions say by how much, in color:
 
 **Sell chance** is how likely all of it sells in the time it has left. `no data` means too few sales to tell. Hover the column name for the colors.
 
-Hover for the reason. "Check for undercuts" looks again. **Cancel** shows what you lose, then takes three steps: cancel, get it from the mail, post at the new price. The item stays on the list. Untick it to keep it, or **Untrack** to take it off the list. Not the guild's? **Not a guild item** takes it out of the books.
+**Advice** says **Relist**, **Wait** or **Vendor it!**. Hover for the reason. "Check for undercuts" looks again. **Cancel** shows what you lose, then takes three steps: cancel, get it from the mail, post at the new price. The item goes back on **To sell**. Untick it to keep it, or **Untrack** to take it off the list. Not the guild's? **Not a guild item** takes it out of the books.
 
-Got something of your own to sell? **To sell > My bags**, click it, then **Add**. It gets the same prices, warnings and buttons, and says **Mine**. The guild's ledger, report and leaderboard leave it out.
+Got something of your own to sell? **Selling > My bags**, click it, then **Add**. It gets the same prices, warnings and buttons, and says **Mine**. The guild's ledger, report and leaderboard leave it out. **Donate** on a row gives it to the guild instead: it goes in the guild's ledger and on **To sell**, with you as the donor.
 
 Bait (a few units listed cheap, so you match them) is skipped when pricing. Turn that off in the settings. All these limits are there too.
 
-Protected bank tabs are never touched. Pick them in the settings, on their own page. A tab named `reserve` is protected from the start.
+Protected bank tabs are never touched. Pick them in the settings, under **Data**. A tab named `reserve` is protected from the start.
+
+Characters in different guilds? Every guild has its own ledger, logs, protected tabs and sort settings. An alt in the same guild shares them, but only sells what it's carrying: mail it the items and it can. Your own sales are kept per guild too. Two guilds with the same name on different rulesets stay apart. So do two WoW accounts, the game saves those separately. Prices follow the auction house of the character you're on.
+
+Leave a guild and its books stay: sales still on the way get booked there, and items you still have for it show up as **From the guild bank?** in your next one. **Data** in the settings has every guild, also the ones you left, with what you still owe. Got a new name? It asks if that's the same guild.
+
+Every guild has a backup too. With the helper from the GitHub version you get one after you log out, in `Documents\Sweaty Guild Accountant\<guild>\Backups`. Without it, use **Copy backup** and keep the text somewhere. **Restore / add guild data** puts it back: paste the text, and it tells you what goes away before it does anything. **Undo restore** works for two weeks. Somebody else takes over the books? Send them the backup, with the gold and the items. There's nothing of your own in it. It's a handover: two people can't work in the same books.
+
+The window opens by itself at the guild bank and the auction house. Under **Auto-open** in the settings you can turn that off, or turn it on for your own bank and vendors. Each one can open on its own page and filter, like **Selling: Listed** at the auction house. You can pick one for when you open it yourself too.
 
 | command | |
 |---|---|
@@ -111,7 +121,7 @@ Protected bank tabs are never touched. Pick them in the settings, on their own p
 | `/sweaty tag [item] 20` | sell something already in your bags |
 | `/sweaty donor [item] Name` | set who donated it |
 | `/sweaty paid 12.5` | gold you paid in by hand |
-| `/sweaty undercut 5` | percent below the lowest price. default 3, 0 matches it |
+| `/sweaty undercut 5` | percent below the lowest price. default 3, 0 matches it. the most it takes off is in the settings |
 | `/sweaty settings` | also under Options > AddOns |
 | `/sweaty minimap` | show or hide the minimap button |
 | `/sweaty daylight on\|off` | DaylightUI look |
@@ -129,13 +139,14 @@ What the guild keeps. It says **Reserve** and is never in **Best to sell**:
 - blue or better gear for level 50 and up, other consumables from level 50, gear upgrades from level 50 or blue
 - quest items, raid drops and keys. right-click one on **Sort bank** if we got it wrong
 
-What goes to a vendor, whatever it says at the auction house:
+What goes to a vendor (**Vendor it!**), whatever it says at the auction house:
 
 - junk: anything gray, and white or green stuff the game itself calls junk. if that stacks it's probably for a quest or a reputation, so we keep it. lockboxes aren't junk
 - anything a vendor sells for gold: food, drinks, dye, thread, recipes. the addon learns it from the vendors you visit. limited stock and blue or better don't count
 - scrolls of agility, intellect, protection, spirit, stamina and strength. everybody has those
 - raid and quest stuff stays, also when a vendor sells it, like the free action potion recipe
 - everything else goes where it makes more, cooked food and potions too: a vendor, or an auction after the cut and the deposits it will likely lose
+- a vendor pays up to 20% (s) less than an auction after the cut? then it says **Vendor...?**. one lost deposit can eat that
 
 What's best to sell:
 
@@ -148,7 +159,7 @@ What's best to sell:
 
 Prices, bait and undercuts:
 
-- undercut by 3% (s), never yourself
+- undercut by 3% (s), but at most 1g (s) an item. never yourself
 - bait is a few units at least 20% (s) below both the next price and the normal one. few = 5% (s) of what others have up, at least 1
 - below half (s) the normal price, up to 5 (s) can be bait, but never more than a third of what's up
 - a big gap, fewer than 10 up and no history: we can't tell, so you get a warning
@@ -178,16 +189,18 @@ Optional, everything works without it. It double-checks Auctionator's scans and 
 3. Run `World of Warcraft\_forever_\Interface\AddOns\SweatyGuildAccountant_Data\Tools\Set up auction data.cmd`. The settings have a button to copy the full path, for Win+R.
 4. Start the game.
 
+It gets the auction houses of all your characters. A new one counts once you've logged in and out with it.
+
 The setup makes eight more folders, `SweatyGuildAccountant_Data1` to `8`. The game reads a file only once, so each one is good for one update without a `/reload`.
 
-It runs every 30 minutes, and also writes the ledger to `Documents\Sweaty Guild Accountant` as spreadsheets. To stop it: `"Set up auction data.cmd" remove`.
+It runs every 30 minutes, and also writes the ledger to `Documents\Sweaty Guild Accountant` as spreadsheets, with a folder for each guild and its backups. To stop it: `"Set up auction data.cmd" remove`.
 
 The game saves the keys as plain text in `WTF\Account\<you>\SavedVariables\SweatyGuildAccountant_Data.lua`. Don't share that file.
 
 ## Debug
 
 - Lua errors: install BugSack and BugGrabber, or `/console scriptErrors 1`.
-- Saved data: `WTF\Account\<you>\SavedVariables\SweatyGuildAccountant.lua`. Written on `/reload` and logout.
+- Saved data: `WTF\Account\<you>\SavedVariables\SweatyGuildAccountant.lua`. Written on `/reload` and logout. When an update changes how it's saved, a copy of the old one stays in there for two weeks, under `backup`.
 - Helper log: `%LOCALAPPDATA%\Sweaty Guild Accountant\log.txt`.
 - Changed a file: `/reload`. Added a file: restart the game.
 - Tests (Lua 5.1 against a fake game): `pip install lupa`, then `python tests/run.py`.
@@ -199,7 +212,7 @@ The game saves the keys as plain text in `WTF\Account\<you>\SavedVariables\Sweat
 | `Bank.lua` | guild bank, its logs, donors |
 | `Sort.lua` | sorting a bank tab |
 | `Auctions.lua` | your auctions, undercuts, mail, vendoring |
-| `Sell.lua` | posting, the To sell list |
+| `Sell.lua` | posting, the Selling page's list |
 | `Prices.lua` | every price source, does the guild need it, what goes to a vendor |
 | `Report.lua` | Discord report, export |
 | `UI.lua`, `Look.lua` | the window |
