@@ -221,7 +221,7 @@ The game saves the keys as plain text in `WTF\Account\<you>\SavedVariables\Sweat
 
 1. Write what's new in `CHANGELOG.md`. It goes on GitHub and CurseForge.
 2. `git tag v1.2.3 && git push origin v1.2.3`, or publish a release on GitHub with a new tag. Tests run, the zip goes on GitHub releases, then the addon goes on CurseForge.
-3. CurseForge failed? Actions > curseforge > Run workflow, with the tag. It only takes a tag that failed, so nothing goes up twice.
+3. CurseForge failed? Actions > curseforge > Run workflow. It takes the last tag, and only if that one failed, so nothing goes up twice.
 
 CurseForge needs the repo secret `CF_API_KEY` and the repo variable `CF_PROJECT_ID`.
 

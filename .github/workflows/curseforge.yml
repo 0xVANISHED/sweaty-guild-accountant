@@ -1,22 +1,12 @@
 name: curseforge
-run-name: curseforge ${{ inputs.tag }}
-
 on:
   # from release.yml
   workflow_call:
-    inputs:
-      tag:
-        type: string
-        required: true
     secrets:
       CF_API_KEY:
         required: true
   # by hand, when that failed
   workflow_dispatch:
-    inputs:
-      tag:
-        description: the tag that failed, like v1.2.3
-        required: true
 
 permissions:
   contents: read
@@ -25,15 +15,18 @@ permissions:
 jobs:
   upload:
     runs-on: ubuntu-latest
-    concurrency: curseforge-${{ inputs.tag }}
+    concurrency: curseforge
     env:
       GH_TOKEN: ${{ github.token }}
-      TAG: ${{ inputs.tag }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: refs/tags/${{ inputs.tag }}
           fetch-depth: 0
+      - name: the tag of the release, or the last one when it's by hand
+        run: |
+          [ "$GITHUB_REF_TYPE" = tag ] && tag=$GITHUB_REF_NAME || tag=$(git describe --tags --abbrev=0)
+          git checkout -q "refs/tags/$tag"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
       # the last step leaves a status on the commit. a release goes up if there's none yet, by hand only if it failed
       - name: never twice
         id: check
