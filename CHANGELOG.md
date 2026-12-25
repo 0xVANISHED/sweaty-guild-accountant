@@ -11,10 +11,10 @@ use the price addons you already have.
 
 ## prices
 
-- works with auctionator, tsm, a blizzard api key, or any mix of them
+- works with auctionator, TSM, a blizzard api key, or any mix of them
 - have more than one? it picks the most relevant price out of all of them, for every item. hover an item to see where its price is from
-- want auctionator or tsm to always go first, or neither? it's in the settings, under selling
-- tsm also tells you the usual price from day one, and how many sell per day in your region
+- want auctionator or TSM to always go first, or neither? it's in the settings, under selling
+- TSM also tells you the usual price from day one, and how many sell per day in your region
 
 ## selling
 
