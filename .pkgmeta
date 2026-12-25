@@ -5,10 +5,12 @@ move-folders:
   SweatyGuildAccountant/SweatyGuildAccountant: SweatyGuildAccountant
   SweatyGuildAccountant/SweatyGuildAccountant_Data: SweatyGuildAccountant_Data
 
+# the release copies it from releases/
 manual-changelog: CHANGELOG.md
 
 ignore:
   - docs
+  - releases
   - tests
   - README.md
 
