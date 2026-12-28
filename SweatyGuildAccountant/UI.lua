@@ -443,6 +443,7 @@ local AUCTION = { title = "Auction house", coins = true, align = "RIGHT", text =
 local ADVICE_COLOR = {
   ["Auction it"] = "ff66ff66", Reserve = "ff33ccff", ["Vendor it!"] = "ffffcc66", ["Vendor...?"] = "ffffff66",
   Wait = "ffff9966", Keep = "ff33ccff", Relist = "ff66ff66", ["Cancel and vendor it"] = "ffffcc66",
+  DE = "ffcc99ff", ["DE + Sell"] = "ffcc99ff", ["Cancel and DE"] = "ffcc99ff",
 }
 
 -- all of it at a vendor, and how much less that is than at the auction house
@@ -479,7 +480,11 @@ local function Judge(item, inBank)
   item.total = item.worth.afterCut and item.worth.afterCut * item.qty
   CompareVendor(item)
   item.score, item.why, item.raid = ns.Rate(item.link, inBank)
-  if item.mine or item.stage == "bag" or item.stage == "bank" then item.raid = nil end -- your own
+  item.mats = ns.Materials(item.link)
+  if item.mine or item.stage == "bag" or item.stage == "bank" then -- your own, so only the money counts
+    item.raid = nil
+    if item.mats then item.mats.keep = false end
+  end
   item.advice = ns.Advice(item)
 end
 
@@ -507,7 +512,10 @@ local ADVICE_WHY = {
   ["Vendor...?"] = "It pays nearly as much, right away.",
   Wait = "The price is low right now.",
   Keep = "Only to look at: protected, reserved or locked.",
+  DE = "Worth more as materials, and the guild needs those.",
+  ["DE + Sell"] = "Worth more as materials.",
   ["Cancel and vendor it"] = "A sale likely won't bring more.",
+  ["Cancel and DE"] = "A sale likely won't bring more.",
 }
 -- what to do about "No price"
 local function NoPriceWhy()
@@ -533,6 +541,18 @@ local function DonorLines(donors, inBank)
   end
 end
 
+-- what's in there, if that's what to do with it
+local function MaterialLines(item)
+  if not item.mats or item.mats.value == 0 then return end
+  Fact("Disenchanted, each, after the cut", "about " .. ns.Coins(item.mats.value))
+  if not item.advice:find("^DE") then return end
+  for _, mat in ipairs(item.mats) do
+    local qty = mat.least == mat.most and mat.most or mat.least .. " to " .. mat.most
+    GameTooltip:AddDoubleLine(("  %d%%: %s %s"):format(mat.chance * 100 + 0.5, qty, ns.ItemName(mat.link)),
+      Price(mat.each) .. " each", 0.6, 0.6, 0.6, 0.6, 0.6, 0.6)
+  end
+end
+
 local function ItemTooltip(item)
   GameTooltip:SetHyperlink(item.link)
   local w = item.worth
@@ -551,6 +571,7 @@ local function ItemTooltip(item)
   end
   Fact("Vendor pays, each", Price(w.vendor))
   if w.afterCut then Fact("All of it, after the 5% cut", Price(w.afterCut * item.qty)) end
+  MaterialLines(item)
   if item.chance then Fact("Chance to sell", ("%d%%"):format(item.chance * 100)) end
   for _, line in ipairs(ns.MarketLines(item.key)) do Fact(line[1], line[2]) end
   local neutral = ns.BetterAtNeutral(item.key, item.qty, w.vendor)
@@ -654,10 +675,12 @@ local KEEP = { name = "Keep", test = function(i) return i.advice == "Keep" end, 
 local BANK_FILTERS = { { name = "All", test = Any }, BEST }
 local function AddAdvice(filters, names)
   for _, advice in ipairs(names) do
-    table.insert(filters, { name = advice, test = function(i) return i.advice == advice end, hides = true })
+    -- DE also has the ones to sell after that
+    local function Test(i) return i.advice and i.advice:find(advice, 1, true) == 1 end
+    table.insert(filters, { name = advice, test = Test, hides = true })
   end
 end
-AddAdvice(BANK_FILTERS, { "Auction it", "Reserve", "Vendor it!", "Vendor...?", "Wait", "No price" })
+AddAdvice(BANK_FILTERS, { "Auction it", "Reserve", "Vendor it!", "Vendor...?", "DE", "Wait", "No price" })
 table.insert(BANK_FILTERS, KEEP)
 
 local function UseText(item)
@@ -697,7 +720,9 @@ end
 -- what the items you see are worth, the best way to sell each
 local function Worth(items)
   local worth = 0
-  for _, item in ipairs(items) do worth = worth + math.max(item.total or 0, item.vendor) end
+  for _, item in ipairs(items) do
+    worth = worth + math.max(item.total or 0, item.vendor, item.mats and item.mats.value * item.qty or 0)
+  end
   return "Worth " .. ns.Coins(worth) .. " after the cut"
 end
 local function Count(items) return #items == 1 and "1 item" or #items .. " items" end
@@ -775,7 +800,7 @@ end
 local MY_BEST = { name = BEST.name, test = BEST.test, hides = true,
   about = "What a vendor should get first, then what brings the most." }
 local MY_FILTERS = { { name = "All", test = Any }, MY_BEST }
-AddAdvice(MY_FILTERS, { "Auction it", "Vendor it!", "Vendor...?", "Wait", "No price" })
+AddAdvice(MY_FILTERS, { "Auction it", "Vendor it!", "Vendor...?", "DE", "Wait", "No price" })
 
 local function MyBankItems()
   local items = ns.OwnBankList()
@@ -2299,6 +2324,8 @@ ns.On("ADDON_LOADED", function(name)
     end, "Per item. The percentage never takes off more than this.")
   Check("BAIT", "Ignore bait prices", "Skips a few units listed cheap to trick you, and huge markups on vendor goods.",
     defaults.ignoreBait, function() return saved.ignoreBait end, function(on) saved.ignoreBait = on end)
+  Check("DISENCHANT", "Recommend disenchanting", "When the materials are worth more. Takes an enchanter.",
+    defaults.disenchant, function() return saved.disenchant end, function(on) saved.disenchant = on end)
   for _, limit in ipairs(ns.LIMITS) do
     local id = limit.id
     Slider(id:upper(), limit.label, limit.shownAs, limit.about, limit.low, limit.high, defaults.limits[id],
@@ -2362,7 +2389,7 @@ end)
 
 -- show values that changed somewhere else, like in chat
 function ns.SettingsChanged()
-  local ids = { "PRICES", "UNDERCUT", "UNDERCUT_MOST", "BAIT", "MINIMAP", "DAYLIGHT" }
+  local ids = { "PRICES", "UNDERCUT", "UNDERCUT_MOST", "BAIT", "DISENCHANT", "MINIMAP", "DAYLIGHT" }
   for _, limit in ipairs(ns.LIMITS) do ids[#ids + 1] = limit.id:upper() end
   for _, id in ipairs(ids) do Settings.NotifyUpdate("SWEATYGUILDACCOUNTANT_" .. id) end
 end

@@ -17,6 +17,8 @@ What it does:
 
 - list on AH or sell to a vendor, whichever pays more
 
+- says when a green is worth more disenchanted, and if the guild should keep the materials or sell them
+
 - uses the price addons you already have (Auctionator, TSM), or a Blizzard API key. got more than one? it picks the most relevant price
 
 - highlights undercut auctions, with a button to cancel and relist, while skipping bait prices!
@@ -92,7 +94,7 @@ Want something in a fixed spot? Pick a label next to the picture and paint squar
 
 **Reserved** squares are for what the guild keeps: never sold, never sorted, and taking something out of one by hand doesn't put it on **Selling**. What was in a square before you reserved it still gets sorted out. New deposits fill up from the left, so the right side works best.
 
-**Guild bank** shows what's in the bank and what it's worth. The bank tabs hang on the right side of the window, also the ones you can't take from. The one you pick counts for **Sort bank** too. **All** has everything. What's gray there is only to look at: protected, reserved or locked for your rank. **Auction house** is what the whole row realistically brings there, after the cut. Hover a row for the price of one, and where that's from. **Vendor** also says how much less that is. Click it to sort by that. **Advice** says what to do with it. **Vendor it!** pays the same or more than an auction. **Vendor...?** is a close call: nearly as much, right away.
+**Guild bank** shows what's in the bank and what it's worth. The bank tabs hang on the right side of the window, also the ones you can't take from. The one you pick counts for **Sort bank** too. **All** has everything. What's gray there is only to look at: protected, reserved or locked for your rank. **Auction house** is what the whole row realistically brings there, after the cut. Hover a row for the price of one, and where that's from. **Vendor** also says how much less that is. Click it to sort by that. **Advice** says what to do with it. **Vendor it!** pays the same or more than an auction. **Vendor...?** is a close call: nearly as much, right away. **DE + Sell** means disenchant it, the materials bring more than that. **DE** too, but the guild needs those, so keep them. Hover for what you get and what it's worth.
 
 **Report > Leaderboard** ranks whose items made the most, and who gave the most in all: sold or not, gold too.
 
@@ -163,6 +165,16 @@ What goes to a vendor (**Vendor it!**), whatever it says at the auction house:
 - everything else goes where it makes more, cooked food and potions too: a vendor, or an auction after the cut and the deposits it will likely lose
 - a vendor pays up to 20% (s) less than an auction after the cut? then it says **Vendor...?**. one lost deposit can eat that
 
+What to disenchant:
+
+- green, blue and purple gear, if the materials bring more on average than a vendor or an auction, after the cut. nobody has one up? then only a vendor counts
+- price just low right now? then the materials have to beat the usual price too
+- **DE** is when at least half of the time you get something the guild keeps (see above): dream dust, illusion dust, greater eternal essence, brilliant shards, nexus crystals. the rest is **DE + Sell**
+- on **My bank** and for your own stuff it's always **DE + Sell**
+- what it gives goes by item level, with the chances of the original game. green weapons of 21 to 30 give greater magic essence in Forever, not astral. blues up to 20 give something else too, so we don't say anything there
+- gear for raiders stays **Reserve**. crafted wands can't be disenchanted
+- it only says so. no enchanter around? turn it off (s)
+
 What's best to sell:
 
 - vendor stuff first, that's quick and sure money
@@ -171,6 +183,7 @@ What's best to sell:
 - three full stacks in the bank make it one point less useful. gear gets more useful the more members near its level can wear it
 - the usual price is the median of the last 14 days, and needs 3 of them. until then it's TSM's, if you have it: the lower one of its market value and its historical price. 30% below that: wait
 - crates and writs that are cheap to fill go up, expensive ones go down
+- **DE + Sell** counts for what the materials bring. **DE** isn't in there, that's to keep
 - on **My bank** only the money counts, not what the guild could use, and nothing is **Reserve**
 
 Prices, bait and undercuts:
@@ -194,7 +207,7 @@ Prices, bait and undercuts:
 - vendors always have it? more than 3 times (s) what they ask is bait too, however many are up. it doesn't count as a price anywhere. up to that it does, people pay a bit extra to skip the trip. takes Auctionator, limited stock doesn't count
 - no vendor buys it back, like arrows? then it says **No price**. post it anyway and it goes for the usual price, or for what a vendor asks
 - an undercut of up to 5% (s) is fine if yours still sells 7 times out of 10 (s). more than 25% (s) is a lot
-- undercut? wait if it still sells 3 times out of 10 (s) or has under 2 hours left. relist if not, unless that likely won't bring more than a vendor: then cancel and vendor it
+- undercut? wait if it still sells 3 times out of 10 (s) or has under 2 hours left. relist if not, unless that likely won't bring more than a vendor: then cancel and vendor it, or disenchant it if that's more
 - matched? no alarm. relist only if yours likely won't sell, and going first again is worth more than the deposit
 - the game doesn't say who listed first. so what's at your price when you list is older, and what gets added is newer
 - nobody cheaper? cancel and vendor it if a vendor pays more than the sale and the deposit you'd get back. also if it likely won't sell, and a vendor pays the same or more than the sale

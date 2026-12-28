@@ -77,7 +77,7 @@ local function VendorPaysMore(sale)
 end
 
 -- the same by the last look at the auction house, or nil if that was over half an hour ago
-local vendorPaysMore = {} -- [key] = { yes, t }. also a yes for what you cancel to vendor it
+local vendorPaysMore = {} -- [key] = { yes, t }. also "vendor" or "disenchant" for what you cancel to do that
 function ns.NoteVendor(key, yes) vendorPaysMore[key] = { yes = yes, t = GetTime() } end
 function ns.VendorPaysMore(key)
   local v = vendorPaysMore[key]
@@ -335,6 +335,10 @@ local function Warning(sale, s, worth, location, normal)
   end
   if s.low then return ("Far below the real price of %s each."):format(ns.Coins(s.low)) end
   if s.unsure then return "Far below the next listing. Could be bait, too little to go by." end
+  local mats = sale.unit > 0 and ns.Materials(sale.link)
+  if mats and mats.value > worth.vendor and mats.value * sale.qty >= s.total - s.lost then
+    return ("Worth more disenchanted: about %s each."):format(ns.Coins(mats.value))
+  end
   if VendorPaysMore(sale) then return ("A vendor pays more: %s each."):format(ns.Coins(worth.vendor)) end
   if sale.unit > 0 and worth.usual and sale.unit < worth.usual * 0.7 then
     return ("Well below the usual price of %s each."):format(ns.Coins(worth.usual))
@@ -484,7 +488,9 @@ local function HandText(row)
   if row.hold then return ("On hold (%s)"):format(away or "tick to sell") end
   if ns.Relisting(row.id) then
     if away then return "2 of 3, Get from mail" end
-    return ns.VendorPaysMore(row.key) and "3 of 3, Vendor it" or "3 of 3, Ready to post"
+    local instead = ns.VendorPaysMore(row.key)
+    if instead == "disenchant" then return "3 of 3, DE it" end
+    return instead and "3 of 3, Vendor it" or "3 of 3, Ready to post"
   end
   if away then return ("Not in bags (%s)"):format(away) end
   if row.inBags == row.qty then return "In your bags" end

@@ -16,6 +16,7 @@ local defaults = {
     undercut = 0, -- percent, 0 = match the lowest
     undercutMost = 10000, -- copper each, 0 = no limit
     ignoreBait = true,
+    disenchant = true, -- off = never say it
     prices = "newest", -- or the addon that goes first: "auctionator" or "tsm". "none" goes without them
     limits = { -- see ns.LIMITS
       green = 5, red = 25, baitNext = 20, baitNormal = 30, baitUnits = 5, baitShare = 5, high = 3,
@@ -91,7 +92,7 @@ function ns.SetLimit(name, n)
 end
 
 function ns.ResetSelling()
-  for _, name in ipairs({ "undercut", "undercutMost", "ignoreBait", "prices" }) do
+  for _, name in ipairs({ "undercut", "undercutMost", "ignoreBait", "disenchant", "prices" }) do
     ns.db.settings[name] = defaults.settings[name]
   end
   ns.db.settings.limits = CopyTable(defaults.settings.limits)

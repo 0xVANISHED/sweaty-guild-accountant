@@ -179,7 +179,8 @@ C_Item = {
     assert(link, "Usage: GetItemInfo(item)")
     local i = Item(link)
     if not i or i.loading then return end
-    if type(link) == "string" then link = link:gsub("%[%]", "[" .. i[1] .. "]") end
+    if type(link) == "number" then link = W.Link(link) end
+    link = link:gsub("%[%]", "[" .. i[1] .. "]")
     return i[1], link, i[2], i[8] or 1, i[3], "", "", i[4], i[9] or "", i[11] or 134400, i[5], i[6], i[7], i[10] or 2,
       0, nil, i[6] == 7
   end,

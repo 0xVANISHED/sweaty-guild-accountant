@@ -6,6 +6,7 @@ Sells guild bank items on the auction house, keeps the books, pays the guild bac
 - ranks what's best to sell: good money, little use to the guild
 - knows what raiders need, and never offers to sell it
 - lists it, or sells it to a vendor, whichever pays more. junk and what vendors sell anyway goes straight to a vendor
+- says when gear is worth more disenchanted, and if the guild should keep the materials or sell them
 - says how much less a vendor pays than the auction house, for everything in the bank
 - matches the lowest price, because at the same price the newest auction sells first. undercutting is a setting
 - highlights undercut auctions, with a button to cancel and relist

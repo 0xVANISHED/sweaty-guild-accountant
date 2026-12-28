@@ -290,9 +290,11 @@ local ADVICE = {
   wait = "|cffffcc66Better to wait: yours might still sell.|r",
   bait = "|cffffcc66Better to wait: this could be bait.|r",
   vendor = "|cffffcc66Better to cancel and vendor it: a sale likely won't bring more.|r",
+  disenchant = "|cffcc99ffBetter to cancel and disenchant it: a sale likely won't bring more.|r",
 }
 
-local SHORT_ADVICE = { relist = "Relist", wait = "Wait", bait = "Wait", vendor = "Cancel and vendor it" }
+local SHORT_ADVICE = { relist = "Relist", wait = "Wait", bait = "Wait", vendor = "Cancel and vendor it",
+  disenchant = "Cancel and DE" }
 
 -- how likely an open auction still sells, what to do about it (nil for nothing), and the numbers behind that
 function ns.ListedAdvice(a, cheaper)
@@ -310,15 +312,16 @@ local function CancelText(a, id)
       ns.Coins(a.deposit - a.refund))
   local odds, _, advice = ns.ListedAdvice(a, cheaper)
   if not advice.best then return text end
+  local instead = (advice.apart and "Disenchanted it brings about %s." or "A vendor pays %s."):format(
+    ns.Coins(advice.vendor))
   if cheaper then
-    text = text .. ("\n\nNew price: about %s each, was %s.\nAfter the cut: %s. A vendor pays %s."):format(
-      ns.Coins(advice.price), ns.Coins(a.unit), ns.Coins(advice.net), ns.Coins(advice.vendor))
+    text = text .. ("\n\nNew price: about %s each, was %s.\nAfter the cut: %s. %s"):format(
+      ns.Coins(advice.price), ns.Coins(a.unit), ns.Coins(advice.net), instead)
   elseif advice.best == "relist" then
-    text = text .. ("\n\n%d at your price sell before yours. List it again and yours goes first.\nA vendor pays %s.")
-      :format(a.newer, ns.Coins(advice.vendor))
+    text = text .. ("\n\n%d at your price sell before yours. List it again and yours goes first.\n%s"):format(
+      a.newer, instead)
   else
-    text = text .. ("\n\nIf it sells you get %s, with the deposit back.\nA vendor pays %s."):format(
-      ns.Coins(advice.sale), ns.Coins(advice.vendor))
+    text = text .. ("\n\nIf it sells you get %s, with the deposit back.\n%s"):format(ns.Coins(advice.sale), instead)
   end
   if odds then text = text .. ("\nChance yours still sells in time: about %d%%."):format(odds.chance * 100 + 0.5) end
   if (cheaper or advice.best == "relist") and a.relisted and time() - a.t < HOUR then
@@ -343,7 +346,7 @@ function ns.CancelAuction(row)
   ns.Ask(text, function()
     if not atAuctionHouse then return end
     cancelling[a.id] = row.id
-    if best == "vendor" then ns.NoteVendor(a.key, true) end
+    if best == "vendor" or best == "disenchant" then ns.NoteVendor(a.key, best) end
     C_AuctionHouse.CancelAuction(a.id)
     ns.Refresh()
   end)

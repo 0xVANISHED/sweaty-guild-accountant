@@ -727,16 +727,94 @@ function ns.Rate(link, bankQty)
   return score, why
 end
 
+-- what disenchanting gives by item level, up to the first number: a dust, an essence (both with the least and the most
+-- of it) and a shard. the original game's table, players checked it in Forever
+local GIVES = {
+  { 15, 10940, 1, 2, 10938, 1, 2 },         -- strange dust, lesser magic
+  { 20, 10940, 2, 3, 10939, 1, 2, 10978 },  -- strange dust, greater magic, small glimmering
+  { 25, 10940, 4, 6, 10998, 1, 2, 10978 },  -- strange dust, lesser astral, small glimmering
+  { 30, 11083, 1, 2, 11082, 1, 2, 11084 },  -- soul dust, greater astral, large glimmering
+  { 35, 11083, 2, 5, 11134, 1, 2, 11138 },  -- soul dust, lesser mystic, small glowing
+  { 40, 11137, 1, 2, 11135, 1, 2, 11139 },  -- vision dust, greater mystic, large glowing
+  { 45, 11137, 2, 5, 11174, 1, 2, 11177 },  -- vision dust, lesser nether, small radiant
+  { 50, 11176, 1, 2, 11175, 1, 2, 11178 },  -- dream dust, greater nether, large radiant
+  { 55, 11176, 2, 5, 16202, 1, 2, 14343 },  -- dream dust, lesser eternal, small brilliant
+  { 60, 16204, 1, 2, 16203, 1, 2, 14344 },  -- illusion dust, greater eternal, large brilliant
+  { 99, 16204, 2, 5, 16203, 2, 3, 14344 },
+}
+local GREATER_MAGIC, NEXUS = 10939, 20725
+-- crafted wands and such that the game won't disenchant. an addon can't ask it
+local WHOLE = { [11287] = true, [11288] = true, [11289] = true, [11290] = true, [217287] = true, [247789] = true,
+  [249144] = true, [249232] = true, [249234] = true, [249237] = true, [249385] = true }
+
+-- { { item ID, chance, least, most }, ... }, or nil if you can't disenchant it or nobody knows what it gives
+local function Gives(link)
+  local _, _, quality, level, _, _, _, _, slot, _, _, class = C_Item.GetItemInfo(link)
+  if class ~= C.Weapon and class ~= C.Armor or slot == "INVTYPE_BODY" or slot == "INVTYPE_TABARD" then return nil end
+  if quality < 2 or quality > 4 or level < 5 or level > 99 or WHOLE[ns.ItemID(link)] then return nil end
+  local row = 1
+  while level > GIVES[row][1] do row = row + 1 end
+  local _, dust, dustLeast, dustMost, essence, least, most, shard = unpack(GIVES[row])
+  if quality == 4 then
+    if level < 40 then return nil end
+    if level > 55 then return { { NEXUS, 1, 1, 1 } } end
+    return { { shard, 1, 2, 4 } }
+  elseif quality == 3 then
+    -- the low ones give something else in Forever
+    return level > 20 and { { shard, 1, 1, 1 } } or nil
+  end
+  local weapon = class == C.Weapon
+  if weapon and level > 20 and level <= 30 then essence = GREATER_MAGIC end -- not astral, that's new in Forever
+  local rare = not shard and 0 or level > 20 and level <= 25 and 0.1 or weapon and level > 50 and 0.03 or 0.05
+  local mostly = shard and 0.75 or 0.8 -- dust from armor, essence from weapons
+  local other = 1 - mostly - rare
+  local gives = { { dust, weapon and other or mostly, dustLeast, dustMost },
+    { essence, weapon and mostly or other, least, most } }
+  if shard then gives[3] = { shard, rare, 1, 1 } end
+  return gives
+end
+
+-- what one brings as materials: { value = on average, after the cut, keep = the guild needs most of them }, and a list
+-- of { link, chance, least, most, each }, the likely one first. nil when you can't, or when they're still loading
+function ns.Materials(link)
+  local gives = ns.db.settings.disenchant and Gives(link)
+  if not gives then return nil end
+  local mats, needed = { value = 0 }, 0
+  for i, give in ipairs(gives) do
+    local id, chance, least, most = unpack(give)
+    local mat = select(2, C_Item.GetItemInfo(id))
+    if not mat then return nil end
+    local worth = ns.Worth(mat)
+    local each = math.max(worth.afterCut or 0, worth.vendor)
+    mats[i] = { link = mat, chance = chance, least = least, most = most, each = each }
+    mats.value = mats.value + chance * (least + most) / 2 * each
+    if Needed(mat) then needed = needed + chance end
+  end
+  table.sort(mats, function(a, b) return a.chance > b.chance end)
+  mats.value, mats.keep = math.floor(mats.value), needed >= 0.5
+  return mats
+end
+
+-- does it bring more as materials than whole? not when the auction house is only low right now
+local function ForMaterials(item)
+  local worth, mats = item.worth, item.mats
+  if not mats or mats.value <= worth.vendor then return false end
+  local price = not ns.VendorPaysMore(item.key) and math.max(worth.real or 0, worth.usual or 0) or 0
+  return mats.value > price * (1 - ns.Cut())
+end
+
 -- does a vendor pay more? by the last look at the auction house, or by the price we have
 local function ForVendor(key, worth)
   return worth.vendorOnly or ns.VendorPaysMore(key)
     or worth.afterCut and worth.vendor > 0 and worth.vendor >= worth.afterCut
 end
 
--- what to do with an item: { key, worth, raid = the guild needs it, less = see Judge in UI.lua }
+-- what to do with an item: { key, worth, mats = see ns.Materials, raid = the guild needs it, less = see Judge in
+-- UI.lua }
 function ns.Advice(item)
   local worth = item.worth
   if item.raid then return "Reserve" end
+  if ForMaterials(item) then return item.mats.keep and "DE" or "DE + Sell" end
   if ForVendor(item.key, worth) then return "Vendor it!" end
   if not worth.real then return "No price" end
   if worth.now and worth.usual and worth.now < worth.usual * 0.7 then return "Wait" end
@@ -963,12 +1041,15 @@ local function NextPrice(a)
   return a.unit
 end
 
--- should you cancel an auction, to list it again or vendor it? the deposit is gone when you cancel and when it runs
--- out, only a sale brings it back, so what counts is the chance that it still sells. best is nil when it's fine
+-- should you cancel an auction, to list it again, vendor it or disenchant it? the deposit is gone when you cancel and
+-- when it runs out, only a sale brings it back, so what counts is the chance that it still sells. best is nil when it's
+-- fine. vendor = what a vendor pays, or the materials if they bring more: then apart is true
 function ns.RelistAdvice(a, qty, cheaper, odds)
   local function Net(unit) return math.floor(unit * qty * (1 - ns.Cut(a.neutral))) end
   local price = cheaper and ns.Beat(cheaper.price) or a.newer and ns.Beat(a.unit) or NextPrice(a)
-  local net, own, vendor = Net(price), Net(a.unit), ns.VendorPrice(a.link) * qty
+  local net, own, vendor, mats = Net(price), Net(a.unit), ns.VendorPrice(a.link) * qty, ns.Materials(a.link)
+  local apart = mats and mats.value * qty > vendor
+  if apart then vendor = mats.value * qty end
   local sale = own + a.deposit - a.refund
   local chance = odds and odds.chance or cheaper and 0 or 1
   local maySell = chance >= ns.db.settings.limits.maybe / 100 or a.ends - time() < 2 * HOUR
@@ -985,7 +1066,8 @@ function ns.RelistAdvice(a, qty, cheaper, odds)
   elseif cheaper or a.newer and (ns.SellChance(a, 0).chance - chance) * sale > a.deposit - a.refund then
     best = "relist" -- only matched? then going first again has to be worth the deposit
   end
-  return { price = price, net = net, sale = sale, vendor = vendor, best = best }
+  if best == "vendor" and apart then best = "disenchant" end
+  return { price = price, net = net, sale = sale, vendor = vendor, apart = apart, best = best }
 end
 
 -- a sale refunds the deposit, so you only lose money on listings that don't sell. with a chance p to sell
@@ -1076,7 +1158,8 @@ end
 -- it sells, if there are sales to tell
 local function Likely(item)
   local worth, qty = item.worth, item.qty
-  if item.protected or not item.score or item.raid then return nil end
+  if item.protected or not item.score or item.raid or item.advice == "DE" then return nil end
+  if item.advice == "DE + Sell" then return item.mats.value * qty end
   local vendor = worth.vendor * qty
   if item.advice ~= "Vendor it!" and (worth.afterCut or 0) > worth.vendor then
     local net, deposit, odds = Listing(item.key, ns.Stackable(item.link), false, worth.real, qty, worth.vendor)

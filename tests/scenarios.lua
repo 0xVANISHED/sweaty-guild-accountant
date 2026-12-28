@@ -1209,7 +1209,7 @@ Test("the ledger shows real items, old rows included", function()
   assert(InCell(sold, 3):find("^|cnIQ1:|Hitem:10:.-|hCopper Ore|h"), InCell(sold, 3))
   Eq(InCell(gold, 3), "Gold")
   Eq(sold.icon.texture, 134400) assert(gold.icon.texture:find("Coin_01"))
-  Eq(ns.RowLink({ key = "20+99" }), 20, "falls back to the base item") -- the fake game echoes the ID as the link
+  Eq(ns.RowLink({ key = "20+99" }), W.Link(20), "falls back to the base item")
 end)
 
 local function Past(ns, key, result, hours, took, n, neutral)
@@ -2033,7 +2033,8 @@ Test("settings: in the game's own menu, and the window comes back after", functi
     if c.setting or c.click then sections[c.label] = section else section = c.name end
   end
   for _, limit in ipairs(ns.LIMITS) do Eq(sections[limit.label], "Selling", limit.label) end
-  for _, label in ipairs({ "Undercut by", "Undercut at most", "Ignore bait prices", "Reset to defaults" }) do
+  for _, label in ipairs({ "Undercut by", "Undercut at most", "Ignore bait prices", "Recommend disenchanting",
+    "Reset to defaults" }) do
     Eq(sections[label], "Selling", label)
   end
   W.Control("Ignore bait prices").setting.SetValue(false) Eq(saved.ignoreBait, false)
@@ -2439,7 +2440,7 @@ Test("settings: what the window opens on, for each place", function()
   for _, choice in ipairs(W.Control("Show at the guild bank").options()) do
     assert(not seen[choice.value], choice.value) seen[choice.value], n = choice.label, n + 1
   end
-  Eq(n, 24) Eq(seen["bank:Best to sell"], "Guild bank: Best to sell") Eq(seen["sell:My bag"], "Selling: My bag")
+  Eq(n, 25) Eq(seen["bank:Best to sell"], "Guild bank: Best to sell") Eq(seen["sell:My bag"], "Selling: My bag")
   Eq(seen["ledger:Lost deposits"], "Ledger: Lost deposits") Eq(seen.report, "Report") Eq(seen.sort, "Sort bank")
   for place, value in pairs(ns.db.settings.openOn) do
     local there = false
@@ -2455,7 +2456,7 @@ Test("settings: what the window opens on, for each place", function()
   for _, choice in ipairs(W.Control("Show at your bank").options()) do
     if choice.label:find("^My bank: ") then yours = yours + 1 end
   end
-  Eq(yours, 7)
+  Eq(yours, 8)
   -- one for the auction house, another for the guild bank. whatever you looked at last
   W.bank = { { id = SWORD, qty = 1 } }
   Choose("Show at the guild bank", "bank:Best to sell") Choose("Show at the auction house", "sell:Listed")
@@ -2487,7 +2488,7 @@ Test("settings: what the window opens on by hand", function()
   local function Watch() ns.ShowTab = function(id, filter) shown = id .. ":" .. (filter or "") end end
   local function ByHand() shown = nil SweatyGuildAccountant_Toggle() return shown end
   local control = W.Control("Show when you open it") Eq(control.setting.GetValue(), "none")
-  local choices = control.options() Eq(#choices, 32) Eq(choices[1].label, "None") Eq(choices[1].value, "none")
+  local choices = control.options() Eq(#choices, 34) Eq(choices[1].label, "None") Eq(choices[1].value, "none")
   -- none: by where you are, or the page you had last
   ns.ShowTab("report") SweatyGuildAccountantFrame:Hide() Watch() Eq(ByHand(), "report:")
   W.Fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", 10) Eq(ByHand(), "bank:") CloseBank()
@@ -5865,6 +5866,158 @@ Test("vendored at the right price, also when the item was still loading as you t
   Eq(Lot(ns, 1).vendor, 0) W.Fire("MERCHANT_SHOW") C_Container.UseContainerItem(0, 1) W.Advance(6)
   Eq(ns.OwedToGuild(), 1000) BuybackItem(1) W.Advance(6) Eq(ns.OwedToGuild(), 0) Eq(ns.InHand("20"), 1)
 end)
+
+-- the materials that enchanters use, with their vendor price. they load like any other item
+local MATERIALS = {
+  [10940] = "Strange Dust", [11083] = "Soul Dust", [11137] = "Vision Dust", [11176] = "Dream Dust",
+  [16204] = "Illusion Dust", [10938] = "Lesser Magic Essence", [10939] = "Greater Magic Essence",
+  [10998] = "Lesser Astral Essence", [11082] = "Greater Astral Essence", [11134] = "Lesser Mystic Essence",
+  [11135] = "Greater Mystic Essence", [11174] = "Lesser Nether Essence", [11175] = "Greater Nether Essence",
+  [16202] = "Lesser Eternal Essence", [16203] = "Greater Eternal Essence", [10978] = "Small Glimmering Shard",
+  [11084] = "Large Glimmering Shard", [11138] = "Small Glowing Shard", [11139] = "Large Glowing Shard",
+  [11177] = "Small Radiant Shard", [11178] = "Large Radiant Shard", [14343] = "Small Brilliant Shard",
+  [14344] = "Large Brilliant Shard", [20725] = "Nexus Crystal",
+}
+local function WithMaterials(fn)
+  return function()
+    for id, name in pairs(MATERIALS) do W.items[id] = { name, 2, 0, 20, 0, 7, 12 } end
+    local ok, err = xpcall(fn, debug.traceback)
+    for id in pairs(MATERIALS) do W.items[id] = nil end
+    if not ok then error(err, 0) end
+  end
+end
+
+Test("disenchanting: what an item gives, by level, rarity and kind", WithMaterials(function()
+  local ns, WEAPON, ARMOR = Reset(), 2, 4
+  local function Get(quality, level, class, slot, id)
+    W.items[id or 21] = { "Test Thing", quality, 0, 1, 100, class or ARMOR, 1, level, slot or "INVTYPE_CHEST" }
+    local mats, says, sum = ns.Materials(W.Link(id or 21)), {}, 0 W.items[id or 21] = nil
+    if not mats then return nil end
+    for i, mat in ipairs(mats) do
+      sum = sum + mat.chance
+      says[i] = ("%d%% %d-%d %s"):format(mat.chance * 100 + 0.5, mat.least, mat.most, ns.ItemName(mat.link))
+    end
+    assert(math.abs(sum - 1) < 1e-9, sum)
+    return table.concat(says, ", ")
+  end
+  Eq(Get(2, 5), "80% 1-2 Strange Dust, 20% 1-2 Lesser Magic Essence") Eq(Get(2, 15), Get(2, 5))
+  Eq(Get(2, 15, WEAPON), "80% 1-2 Lesser Magic Essence, 20% 1-2 Strange Dust")
+  Eq(Get(2, 16), "75% 2-3 Strange Dust, 20% 1-2 Greater Magic Essence, 5% 1-1 Small Glimmering Shard")
+  Eq(Get(2, 25), "75% 4-6 Strange Dust, 15% 1-2 Lesser Astral Essence, 10% 1-1 Small Glimmering Shard")
+  Eq(Get(2, 26), "75% 1-2 Soul Dust, 20% 1-2 Greater Astral Essence, 5% 1-1 Large Glimmering Shard")
+  Eq(Get(2, 35), "75% 2-5 Soul Dust, 20% 1-2 Lesser Mystic Essence, 5% 1-1 Small Glowing Shard")
+  Eq(Get(2, 40), "75% 1-2 Vision Dust, 20% 1-2 Greater Mystic Essence, 5% 1-1 Large Glowing Shard")
+  Eq(Get(2, 45), "75% 2-5 Vision Dust, 20% 1-2 Lesser Nether Essence, 5% 1-1 Small Radiant Shard")
+  Eq(Get(2, 50), "75% 1-2 Dream Dust, 20% 1-2 Greater Nether Essence, 5% 1-1 Large Radiant Shard")
+  Eq(Get(2, 55), "75% 2-5 Dream Dust, 20% 1-2 Lesser Eternal Essence, 5% 1-1 Small Brilliant Shard")
+  Eq(Get(2, 60), "75% 1-2 Illusion Dust, 20% 1-2 Greater Eternal Essence, 5% 1-1 Large Brilliant Shard")
+  Eq(Get(2, 61), "75% 2-5 Illusion Dust, 20% 2-3 Greater Eternal Essence, 5% 1-1 Large Brilliant Shard")
+  -- Forever's own: no astral essence from weapons
+  Eq(Get(2, 21, WEAPON), "75% 1-2 Greater Magic Essence, 15% 4-6 Strange Dust, 10% 1-1 Small Glimmering Shard")
+  Eq(Get(2, 30, WEAPON), "75% 1-2 Greater Magic Essence, 20% 1-2 Soul Dust, 5% 1-1 Large Glimmering Shard")
+  Eq(Get(2, 31, WEAPON), "75% 1-2 Lesser Mystic Essence, 20% 2-5 Soul Dust, 5% 1-1 Small Glowing Shard")
+  Eq(Get(2, 51, WEAPON), "75% 1-2 Lesser Eternal Essence, 22% 2-5 Dream Dust, 3% 1-1 Small Brilliant Shard")
+  -- blue and purple: always a shard or a crystal. nobody knows about the low blues
+  Eq(Get(3, 20), nil) Eq(Get(3, 21), "100% 1-1 Small Glimmering Shard") Eq(Get(3, 60), "100% 1-1 Large Brilliant Shard")
+  Eq(Get(4, 39), nil) Eq(Get(4, 45), "100% 2-4 Small Radiant Shard") Eq(Get(4, 56), "100% 1-1 Nexus Crystal")
+  -- what you can't disenchant
+  Eq(Get(1, 30), nil) Eq(Get(5, 60), nil) Eq(Get(2, 4), nil) Eq(Get(2, 30, 7), nil, "cloth")
+  Eq(Get(2, 30, ARMOR, "INVTYPE_BODY"), nil, "a shirt") Eq(Get(2, 30, ARMOR, "INVTYPE_TABARD"), nil)
+  Eq(Get(2, 30, WEAPON, "INVTYPE_RANGEDRIGHT", 11289), nil, "a crafted wand")
+  -- not before all of them have loaded, and not when it's off
+  W.items[10978].loading = true Eq(Get(2, 16), nil) W.items[10978].loading = nil assert(Get(2, 16))
+  ns.db.settings.disenchant = false Eq(Get(2, 16), nil)
+end))
+
+-- greens and their level, what's up on the auction house, and what to do with them
+local GREENS = {
+  [21] = { "Cheap Tunic", 30, 4, 2000, "DE + Sell" },
+  [22] = { "Nice Tunic", 30, 4, 90000, "Auction it" },
+  [23] = { "Lonely Tunic", 30, 4, nil, "DE + Sell" },
+  [24] = { "Dream Tunic", 52, 4, 9000, "DE" },
+  [25] = { "Eternal Blade", 52, 2, 2000, "DE + Sell" },
+  [26] = { "Heavy Tunic", 30, 4, 2000, "Vendor it!", 9000 },
+  [27] = { "Low Tunic", 30, 4, 2100, "Wait" },
+}
+local function OpenGreens()
+  local ns, feed = Reset(), { ["10940"] = "1000,50,90,6000", ["11083"] = "3000,50,90,6000", ["11082"] = "6000,50,90,6000",
+    ["11084"] = "10000,50,90,6000", ["11176"] = "8000,50,90,6000", ["16202"] = "9000,50,90,6000" }
+  W.frames, W.texts = {}, {} ns.RedrawWindow()
+  local slot = 0
+  for id, green in pairs(GREENS) do
+    W.items[id] = { green[1], 2, 20, 1, green[6] or 100, green[3], 1, green[2], "INVTYPE_CHEST" }
+    if green[4] then feed[tostring(id)] = green[4] .. ",3,2,6000" end
+    slot = slot + 1 W.bank[slot] = { id = id, qty = 1 }
+  end
+  W.items[28] = { "Raid Tunic", 3, 60, 1, 100, 4, 1, 63, "INVTYPE_CHEST" } W.bank[slot + 1] = { id = 28, qty = 1 }
+  Feed(feed)
+  local days = {} for day = 1, 5 do days[math.floor(W.now / 86400) - day] = 8000 end
+  ns.MyMarket().prices["27"] = { link = W.Link(27), days = days }
+  return ns
+end
+
+Test("disenchant or disenchant and sell: when the materials bring more than a vendor or an auction",
+  WithMaterials(function()
+  local ns = OpenGreens() OpenBank() ns.ShowTab("bank")
+  for _, green in pairs(GREENS) do Eq(RowOf(green[1]).item.advice, green[5], green[1]) end
+  Eq(RowOf("Raid Tunic").item.advice, "Reserve", "raiders wear it")
+  -- 0.75 x 1.5 soul dust, 0.2 x 1.5 greater astral and 0.05 of a shard, after the cut
+  local cheap = RowOf("Cheap Tunic") Eq(cheap.item.mats.value, 5391)
+  Eq(InCell(cheap, BANK.Advice), "|cffcc99ffDE + Sell|r")
+  local tip = TipOf(cheap)
+  assert(tip:find("Disenchanted, each, after the cut=about 53s 91c\n  75%: 1 to 2 Soul Dust=28s 50c each\n"
+    .. "  20%: 1 to 2 Greater Astral Essence=57s 0c each\n  5%: 1 Large Glimmering Shard=95s 0c each\n", 1, true), tip)
+  assert(tip:find("DE + Sell: Worth more as materials.", 1, true), tip)
+  -- raiders need the dream dust, so that one is to keep
+  tip = TipOf(RowOf("Dream Tunic"))
+  assert(tip:find("DE: Worth more as materials, and the guild needs those.", 1, true), tip)
+  -- the others only say what it would bring
+  tip = TipOf(RowOf("Nice Tunic")) assert(tip:find("Disenchanted, each, after the cut=about 53s 91c", 1, true) and not tip:find("Soul Dust"), tip)
+  -- one filter for both. what you keep isn't in Best to sell
+  Under("DE 4"):Click() assert(RowOf("Cheap Tunic") and RowOf("Dream Tunic")) Eq(RowOf("Nice Tunic"), nil)
+  Under("Best to sell"):Click() Eq(RowOf("Dream Tunic"), nil) Eq(RowOf("Cheap Tunic").item.likely, 5391)
+  -- the worth of the page goes by the best way to sell each
+  Under("DE 4"):Click() local sum = 0
+  for _, name in ipairs({ "Cheap Tunic", "Lonely Tunic", "Dream Tunic", "Eternal Blade" }) do sum = sum + RowOf(name).item.mats.value end
+  assert(Says("Worth " .. Plain(ns.Coins(sum)) .. " after the cut"))
+  -- nobody to disenchant it? turn it off
+  Pick("All 8") W.Control("Recommend disenchanting").setting.SetValue(false) ns.Refresh()
+  Eq(RowOf("Cheap Tunic").item.advice, "Auction it") Eq(RowOf("Lonely Tunic").item.advice, "No price")
+  assert(not TipOf(RowOf("Cheap Tunic")):find("Disenchanted")) ns.ResetSelling() ns.Refresh()
+  Eq(RowOf("Cheap Tunic").item.advice, "DE + Sell")
+  for id in pairs(GREENS) do W.items[id] = nil end W.items[28] = nil
+end))
+
+Test("disenchant: your own never says to keep it for the guild", WithMaterials(function()
+  local ns = OpenGreens() W.ownTabs = { [6] = { { id = 24, qty = 1 } } } W.bags = { { id = 24, qty = 1 } }
+  W.OpenOwnBank() ns.ShowTab("mybank") Eq(RowOf("Dream Tunic").item.advice, "DE + Sell")
+  ns.ShowTab("sell") Pick("My bag") Eq(RowOf("Dream Tunic").item.advice, "DE + Sell")
+  -- the guild's on the same page does
+  ns.TagFromBags(W.Link(24)) Pick("To sell") Eq(RowOf("Dream Tunic").item.advice, "DE")
+  W.CloseOwnBank() for id in pairs(GREENS) do W.items[id] = nil end W.items[28] = nil
+end))
+
+Test("cancel and disenchant: instead of a vendor when the materials bring more", WithMaterials(function()
+  local ns = OpenGreens() W.bags = { { id = 21, qty = 1 } } ns.TagFromBags(W.Link(21)) Deposits(1)
+  W.market[21] = { { 6000 } } OpenAH() ns.ShowTab("sell")
+  -- it says so before you post it, for as long as that's true
+  ns.StartSale("21") W.Advance(2) ns.EditSale("unit", 5600)
+  Eq(Plain(ns.SaleSummary().warning), "Worth more disenchanted: about 53s 91c each.")
+  ns.EditSale("unit", 6000) Eq(ns.SaleSummary().warning, nil) ns.PostSale() W.Advance(3)
+  local a = ns.db.auctions[1] Eq(a.unit, 6000)
+  local function Best(price, chance) return ns.RelistAdvice(a, 1, { price = price, level = "huge" }, { chance = chance }) end
+  Eq(Best(5000, 0.1).best, "disenchant") Eq(Best(5000, 0.9).best, "wait") Eq(Best(7000, 0.1).best, "relist")
+  Eq(Best(5000, 0.1).vendor, 5391) W.items[21][5] = 5500 Eq(Best(5000, 0.1).best, "vendor") W.items[21][5] = 100
+  W.market[21] = { { 3000 }, { 6000, true } } CloseAH() W.Advance(60) OpenAH() W.Advance(5) ns.ShowTab("sell") Pick("Listed")
+  Eq(RowOf("Cheap Tunic").item.advice, "Cancel and DE")
+  assert(TipOf(RowOf("Cheap Tunic")):find("Cancel and DE: A sale likely won't bring more.", 1, true))
+  Under("Cancel"):Click() local text = Plain(W.popup.text)
+  assert(text:find("Disenchanted it brings about 53s 91c.", 1, true) and text:find("Better to cancel and disenchant it"), text)
+  W.Accept() W.Advance(1) W.BackMail("cancelled", "Cheap Tunic", 1) Mail() W.bags[1] = { id = 21, qty = 1 } W.Advance(1)
+  CloseAH() ns.ShowTab("sell") Pick("To sell") local item = RowOf("Cheap Tunic").item
+  Eq(item.text, "3 of 3, DE it") Eq(item.advice, "DE + Sell") Eq(#ns.Queue(), 0)
+  for id in pairs(GREENS) do W.items[id] = nil end W.items[28] = nil
+end))
 
 for _, t in ipairs(tests) do
   local ok, err = xpcall(t[2], debug.traceback)
