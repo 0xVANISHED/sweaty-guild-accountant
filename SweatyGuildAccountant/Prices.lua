@@ -23,8 +23,8 @@ end
 function ns.MarketTime() return (select(2, Feed())) end
 
 -- ok this one is a hack. the game only reads an addon's files when that addon loads, and it only loads
--- once. so the helper makes eight extra addons with the same data, each good for one refresh without a /reload
-local SPARES, KEEP_FOR_CLICKS = 8, 3
+-- once. so the helper makes three extra addons with the same data, each good for one refresh without a /reload
+local SPARES, KEEP_FOR_CLICKS = 3, 1
 local lastLook = 0
 
 local function Spares()
@@ -813,8 +813,9 @@ end
 -- UI.lua }
 function ns.Advice(item)
   local worth = item.worth
-  if item.raid then return "Reserve" end
+  if item.raid then return ns.RESERVED end
   if ForMaterials(item) then return item.mats.keep and "DE" or "DE + Sell" end
+  if item.bound then return nil end -- could be a key or what you wear, so that's up to you
   if ForVendor(item.key, worth) then return "Vendor it!" end
   if not worth.real then return "No price" end
   if worth.now and worth.usual and worth.now < worth.usual * 0.7 then return "Wait" end
@@ -1158,7 +1159,7 @@ end
 -- it sells, if there are sales to tell
 local function Likely(item)
   local worth, qty = item.worth, item.qty
-  if item.protected or not item.score or item.raid or item.advice == "DE" then return nil end
+  if item.protected or not item.score or item.raid or not item.advice or item.advice == "DE" then return nil end
   if item.advice == "DE + Sell" then return item.mats.value * qty end
   local vendor = worth.vendor * qty
   if item.advice ~= "Vendor it!" and (worth.afterCut or 0) > worth.vendor then

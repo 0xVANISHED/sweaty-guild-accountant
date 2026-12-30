@@ -21,10 +21,10 @@ hooksecurefunc = function(t, name, fn)
 end
 -- what the game's widgets can do and the tests don't look at. a call that isn't here isn't the game's
 local NOTHING = {}
-for name in ([[AddDoubleLine AddLine ClearAllPoints ClearFocus EnableMouse GetTextColor HighlightText IsMouseOver
+for name in ([[AddDoubleLine AddLine ClearAllPoints ClearFocus EnableMouse GetFont GetTextColor HighlightText IsMouseOver
   RegisterForClicks RegisterForDrag SetAllPoints SetAutoFocus SetBackdrop SetClampRectInsets SetClampedToScreen
   SetDesaturated SetFocus SetFont SetFontObject SetFrameLevel SetFrameStrata SetHighlightTexture SetHitRectInsets
-  SetHyperlink SetMaxLetters SetMotionScriptsWhileDisabled SetMovable SetMultiLine SetNormalTexture
+  SetCursorPosition SetHyperlink SetMaxLetters SetOrientation SetSpacing SetThumbTexture SetMotionScriptsWhileDisabled SetMovable SetMultiLine SetNormalTexture
   SetNumeric SetOwner SetScrollChild SetTextColor SetToplevel SetVertexColor SetWordWrap]]):gmatch("%a+") do
   NOTHING[name] = function() end
 end
@@ -72,7 +72,16 @@ local function Widget(kind)
   m.GetStringWidth, m.GetTextWidth = m.GetUnboundedStringWidth, m.GetUnboundedStringWidth
   function m:GetWidth() return self.w or 0 end
   function m:SetTexture(file) self.texture = file end
+  function m:GetParent() return self.parent end
+  function m:GetThumbTexture() self.thumb = self.thumb or self:CreateTexture() return self.thumb end
+  function m:SetHorizontalScroll(x) self.sideways = x end
+  function m:SetMinMaxValues(low, high) self.low, self.high = low, high self:SetValue(self.value or low) end
+  function m:SetValue(v)
+    v = math.max(self.low, math.min(self.high, v))
+    if v ~= self.value then self.value = v self.scripts.OnValueChanged(self, v) end
+  end
   function m:SetAlpha(a) self.alpha = a end
+  function m:SetTexCoord(...) self.coords = { ... } end
   function m:SetColorTexture(...)
     for i = 1, 4 do local c = select(i, ...) assert(type(c) == "number" or i == 4 and c == nil, "not a color") end
     self.color = { ... }
@@ -106,6 +115,7 @@ CreateFrame = function(kind, name, parent, template)
 end
 UIParent, GameTooltip, UISpecialFrames, SlashCmdList = Widget(), Widget(), {}, {}
 function UIParent:GetWidth() return 1366 end
+function UIParent:GetHeight() return 768 end
 Minimap = Widget()
 function Minimap:GetWidth() return 140 end
 function Minimap:GetCenter() return 0, 0 end
@@ -119,7 +129,10 @@ GetCursorPosition = function() return unpack(W.mouse or W.cursor) end
 IsMouseButtonDown = function() return W.mouse ~= nil end
 GameTooltip_Hide = function() end
 ReloadUI = function() W.reloaded = true end
+local ADDONS = { "SweatyGuildAccountant", "Auctionator" }
 C_AddOns = { IsAddOnLoaded = function(n) return not W.alone and not (W.spares and W.spares[n]) end,
+  GetNumAddOns = function() return #ADDONS end, GetAddOnInfo = function(i) return ADDONS[i], ADDONS[i] end,
+  GetAddOnMetadata = function(n, field) assert(field == "Version") return n == 2 and "312" or "1.2.3" end,
   DoesAddOnExist = function(n) return W.spares and W.spares[n] ~= nil or false end,
   LoadAddOn = function(n) W.spares[n] = false if W.fetched then W.fetched() end return true end }
 IsShiftKeyDown = function() return W.shift end
@@ -144,6 +157,8 @@ function W.Fire(event, ...)
 end
 
 -- W.guild = false: not in one
+GetBuildInfo = function() return "1.60.1", "71619", "Dec 1 2026", 16001 end
+GetLocale = function() return "enUS" end
 UnitName = function() return W.me or "Tester", W.surname end
 IsLoggedIn = function() return not W.loading end
 IsInGuild = function() return W.guild ~= false end
@@ -491,7 +506,7 @@ C_AuctionHouse = {
   ConfirmPostItem = function(l, _, qty, _, unit) Post(l, qty, unit, false) end,
   ConfirmPostCommodity = function(l, _, qty, unit) Post(l, qty, unit, true) end,
   IsThrottledMessageSystemReady = function() return not W.throttled end,
-  IsSellItemValid = function() return true end,
+  IsSellItemValid = function(l) return not W.bags[l.slot].bound end,
   GetAvailablePostCount = function(l)
     local n = 0
     for _, s in pairs(W.bags) do if s.id == W.bags[l.slot].id then n = n + s.qty end end

@@ -44,9 +44,10 @@ url = f"http://127.0.0.1:{server.server_port}"
 root = pathlib.Path(tempfile.mkdtemp())
 addons, saved = root / "AddOns", root / "WTF" / "Account" / "ME" / "SavedVariables"
 data = addons / "SweatyGuildAccountant_Data"
-spares = [addons / f"SweatyGuildAccountant_Data{i}" for i in range(1, 9)]
+spares = [addons / f"SweatyGuildAccountant_Data{i}" for i in range(1, 4)]
+old = [addons / f"SweatyGuildAccountant_Data{i}" for i in range(4, 9)]
 out = root / "Documents" / "Sweaty Guild Accountant"
-for folder in (data, addons / "SweatyGuildAccountant_Database", saved, out.parent):
+for folder in (data, addons / "SweatyGuildAccountant_Database", saved, out.parent, *old):
     folder.mkdir(parents=True)
 for file in ("SweatyGuildAccountant_Data.toc", "Data.lua", "Status.lua"):
     shutil.copy(tools.parent / file, data)
@@ -113,8 +114,9 @@ try:
     print("ok    counts what sold, not what was cancelled or ran out")
 
     assert all((spare / "Data.lua").read_text() == text for spare in spares)
-    toc = (spares[7] / "SweatyGuildAccountant_Data8.toc").read_text()
-    expect(toc, "Interface: 16001", "auction data 8\n", "LoadOnDemand: 1\n## Dependencies: SweatyGuildAccountant\n", "\nData.lua\nStatus.lua")
+    assert not [folder for folder in old if folder.exists()], "there were eight up to 1.0.6"
+    toc = (spares[2] / "SweatyGuildAccountant_Data3.toc").read_text()
+    expect(toc, "Interface: 16001", "auction data 3\n", "LoadOnDemand: 1\n## Dependencies: SweatyGuildAccountant\n", "\nData.lua\nStatus.lua")
     assert "SavedVariables" not in toc, "the keys belong to the first one"
     assert not list((addons / "SweatyGuildAccountant_Database").iterdir()), "wrote in somebody else's folder"
     expect(run(), "No newer copy yet")
@@ -151,11 +153,23 @@ try:
 
     # the lua tests save a made up ledger where you tell them to
     subprocess.run([sys.executable, pathlib.Path(__file__).parent / "run.py", saved / "SweatyGuildAccountant.lua"], check=True, capture_output=True)
+    # and your own ledger used to be in the guild's folder
+    mine = out / "Everything (private)"
+    (out / "Old Guild").mkdir(parents=True)
+    for name in ("My personal ledger.xlsx", "My personal ledger (other account).xlsx", "Old Guild guild ledger.xlsx"):
+        (out / "Old Guild" / name).write_text(name)
     r = subprocess.run([pwsh, "-NoProfile", "-File", tools / "export-ledger.ps1", "-WtfFolder", root / "WTF", "-OutFolder", out], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
+    assert (mine / "My personal ledger, Old Guild (other account).xlsx").read_text() == "My personal ledger (other account).xlsx"
+    (mine / "My personal ledger, Old Guild (other account).xlsx").unlink()
+    (mine / "My personal ledger, Old Guild.xlsx").unlink()
+    assert [f.name for f in (out / "Old Guild").iterdir()] == ["Old Guild guild ledger.xlsx"]
+    shutil.rmtree(out / "Old Guild")
     books = list(out.glob("*/*.xlsx"))
     assert sorted(f"{b.parent.name}/{b.name}" for b in books) == [
-        "Test Guild/My personal ledger.xlsx", "Test Guild/Test Guild guild ledger.xlsx"], list(out.rglob("*"))
+        "Everything (private)/My personal ledger, Test Guild.xlsx", "Test Guild/Test Guild guild ledger.xlsx"], list(out.rglob("*"))
+    total, = mine.glob("Backups/*.txt")
+    assert total.read_text().startswith("SweatyGuildAccountant:")
     backup, = out.glob("Test Guild/Backups/*, 10 rows.txt")
     assert backup.read_text().startswith("SweatyGuildAccountant:")
     assert len(list(out.glob("Test Guild/*.txt"))) == 3 and not list(out.glob("*.*")), list(out.rglob("*"))
@@ -163,19 +177,38 @@ try:
     saves[1].write_text(saves[0].read_text().replace("Test Guild", "Other Guild"))
     export = [pwsh, "-NoProfile", "-File", tools / "export-ledger.ps1", "-WtfFolder", root / "WTF", "-OutFolder", out]
     subprocess.run(export, check=True, capture_output=True)
-    assert len(list(out.glob("Test Guild/*.*"))) == 5 and len(list(out.glob("Other Guild/*.*"))) == 5, list(out.rglob("*"))
+    assert len(list(out.glob("Test Guild/*.*"))) == 4 and len(list(out.glob("Other Guild/*.*"))) == 4, list(out.rglob("*"))
     shutil.copy(*saves)
     subprocess.run(export, check=True, capture_output=True)
-    assert (out / "Test Guild" / "Test Guild guild ledger (other account).xlsx").exists() and len(list(out.glob("Test Guild/*.*"))) == 10
+    assert (out / "Test Guild" / "Test Guild guild ledger (other account).xlsx").exists() and len(list(out.glob("Test Guild/*.*"))) == 8
+    assert (mine / "My personal ledger, Test Guild (other account).xlsx").exists() and len(list(mine.glob("Backups/*"))) == 2
     assert len(list(out.glob("Test Guild/Backups/*"))) == 2, "one of each"
     print("ok    two WoW accounts: both get their spreadsheets, also in the same guild")
+
+    # the last one of a day, for the last 5 days. the ones of the other account have their own 5
+    keep, hers = out / "Test Guild" / "Backups", [f.name for f in out.glob("Test Guild/Backups/*account*")]
+    was = sorted(f.name for f in keep.iterdir())
+    assert len(was) == 2 and len(hers) == 1 and was[0] > "2005", was
+    for day in range(1, 8):
+        for rows, minute in ((9, 1), (10, 3), (8, 2)):
+            for account in ("", " (other account)"):
+                file = keep / f"2004-01-0{day}, {rows} rows{account}.txt"
+                file.write_text("old")
+                os.utime(file, (1073000000 + day * 86400 + minute * 60,) * 2)
+    (keep / "2003-01-01, before the raid.txt").write_text("somebody's own")
+    subprocess.run(export, check=True, capture_output=True)
+    assert sorted(f.name for f in keep.iterdir()) == sorted(was + ["2003-01-01, before the raid.txt"] + [
+        f"2004-01-0{day}, 10 rows{account}.txt" for day in range(4, 8) for account in ("", " (other account)")]), list(keep.iterdir())
+    for file in keep.glob("200[34]*"):
+        file.unlink()
+    print("ok    old backups go away, nothing else does")
 
     # the game gets told how old the last backup is, also when there's nothing new to write
     made = int(backup.stat().st_mtime)
     assert made < time.time() - 86400, "when the game saved it, not when we did"
     for _ in range(2):
         run()
-        expect((data / "Status.lua").read_text(), "FeedStatus = {", f'SweatyGuildAccountantBackups = {{ ["Other Guild"] = {made}, ["Test Guild"] = {made} }}')
+        expect((data / "Status.lua").read_text(), "FeedStatus = {", f'SweatyGuildAccountantBackups = {{ ["Everything (private)"] = {made}, ["Other Guild"] = {made}, ["Test Guild"] = {made} }}')
     assert (spares[0] / "Status.lua").read_text() == (data / "Status.lua").read_text()
     print("ok    backups, and how old they are")
     cells = ""
@@ -188,7 +221,7 @@ try:
                     cells += z.read(name).decode()
     expect(cells, "Copper Ore", "Blade &lt;1&gt;")
     assert "not this" not in cells
-    print("ok    turns the ledger into two spreadsheets, in the guild's own folder")
+    print("ok    turns the ledger into two spreadsheets, the guild's and your own, each in its own folder")
 
     # only windows can schedule, so skip that line
     stop = f"function Unregister-ScheduledTask {{}}; & '{tools / 'auction-data.ps1'}' -Remove -StateFolder '{root / 'state'}' -DataFolder '{data}'"

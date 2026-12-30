@@ -247,12 +247,43 @@ function Look.Accent()
   return 1, 0.82, 0
 end
 
--- the title of the column you sort by stands out
-function Look.Mark(text, on)
-  text.plain = text.plain or { text:GetTextColor() }
-  if not on then text:SetTextColor(unpack(text.plain))
-  elseif D then text:SetTextColor(D.Accent())
-  else text:SetTextColor(1, 1, 1) end
+-- the title of a column. header.Mark(by, number) makes the ones you sort by stand out, with an arrow that points up if
+-- by.up. number = which one it is, if there's more than one
+Look.NUMBER = 12 -- what the number needs. the arrow fits between two columns
+function Look.Header(parent, title, side)
+  local header = CreateFrame("Button", nil, parent)
+  header:SetHeight(18)
+  local label, number = Look.Text(header, "label"), Look.Text(header, "label")
+  header.label = label
+  label:SetAllPoints()
+  label:SetJustifyH(side)
+  label:SetText(title)
+  local arrow = header:CreateTexture(nil, "ARTWORK")
+  arrow:SetTexture("Interface\\Buttons\\UI-SortArrow")
+  arrow:SetSize(9, 8)
+  arrow:SetDesaturated(D ~= nil)
+  local plain = { label:GetTextColor() }
+
+  function header.Mark(by, nth)
+    local r, g, b = 1, 1, 1
+    if not by then r, g, b = unpack(plain) elseif D then r, g, b = D.Accent() end
+    label:SetTextColor(r, g, b)
+    number:SetTextColor(r, g, b)
+    number:SetText(nth or "")
+    arrow:SetShown(by ~= nil)
+    if not by then return end
+    if D then arrow:SetVertexColor(math.min(1, r * 1.4), math.min(1, g * 1.4), math.min(1, b * 1.4)) end -- it's gray
+    arrow:SetTexCoord(0, 0.5625, by.up and 1 or 0, by.up and 0 or 1)
+    local wide = label:GetUnboundedStringWidth()
+    if side == "LEFT" then
+      arrow:SetPoint("LEFT", wide + 3, 0)
+      number:SetPoint("LEFT", arrow, "RIGHT", 1, 0)
+    else -- the title stays right above what's in the column
+      arrow:SetPoint("RIGHT", header, side, -(side == "CENTER" and wide / 2 or wide) - 3, 0)
+      number:SetPoint("RIGHT", arrow, "LEFT", -1, 0)
+    end
+  end
+  return header
 end
 
 function Look.RowHighlight(row)
@@ -277,15 +308,41 @@ function Look.Divider(parent)
   return line
 end
 
--- a large box of text to copy
-function Look.TextBox(parent, width)
-  local edit
+-- a bar under something that's too wide, to scroll it sideways. returns fit(wide, seen)
+local function Sideways(scroll, below)
+  local bar = CreateFrame("Slider", nil, scroll:GetParent())
+  bar:SetOrientation("HORIZONTAL")
+  bar:SetPoint("TOPLEFT", scroll, "BOTTOMLEFT", 0, -below)
+  bar:SetPoint("TOPRIGHT", scroll, "BOTTOMRIGHT", 0, -below)
+  bar:SetHeight(6)
+  bar:SetHitRectInsets(0, 0, -4, -4) -- easier to grab
+  local track = bar:CreateTexture(nil, "BACKGROUND")
+  track:SetAllPoints()
+  track:SetColorTexture(1, 1, 1, 0.08)
+  bar:SetThumbTexture("Interface\\Buttons\\WHITE8X8")
+  local thumb = bar:GetThumbTexture()
+  if D then thumb:SetVertexColor(1, 1, 1, 0.3) else thumb:SetVertexColor(1, 0.82, 0, 0.5) end
+  bar:SetScript("OnValueChanged", function(_, x) scroll:SetHorizontalScroll(x) end)
+  return function(wide, seen)
+    bar:SetShown(wide > seen)
+    bar:SetMinMaxValues(0, wide - seen)
+    bar:SetValue(0)
+    thumb:SetSize(math.max(30, seen * seen / wide), 6)
+  end
+end
+
+local MONO = "Interface\\AddOns\\SweatyGuildAccountant\\Font\\SourceCodePro-Regular.ttf"
+-- a large box of text to copy. mono = just to look at, in a font that lines up like a code block. fill that one with
+-- edit.Show(text): it's as wide as the first line, and you can scroll there
+function Look.TextBox(parent, width, mono)
+  local edit, scroll
   if D then
     local frame = CreateFrame("Frame", nil, parent)
-    frame:SetPoint("TOPLEFT", 0, -34)
+    frame:SetPoint("TOPLEFT", 0, -52)
     frame:SetPoint("BOTTOMRIGHT", 0, 10)
     D.Skin(frame, { noBevel = true })
-    local scroll, update = Look.Scroll(frame)
+    local update
+    scroll, update = Look.Scroll(frame)
     scroll:SetPoint("TOPLEFT", 10, -8)
     scroll:SetPoint("BOTTOMRIGHT", -16, 8)
     edit = CreateFrame("EditBox", nil, scroll)
@@ -295,12 +352,30 @@ function Look.TextBox(parent, width)
     scroll:SetScrollChild(edit)
     edit:SetScript("OnTextChanged", function() C_Timer.After(0, update) end)
   else
-    local box = CreateFrame("ScrollFrame", nil, parent, "InputScrollFrameTemplate")
-    box:SetPoint("TOPLEFT", 6, -38)
-    box:SetPoint("BOTTOMRIGHT", -6, 12)
-    if box.CharCount then box.CharCount:Hide() end
-    edit = box.EditBox
+    scroll = CreateFrame("ScrollFrame", nil, parent, "InputScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", 6, -56)
+    scroll:SetPoint("BOTTOMRIGHT", -6, 17)
+    if scroll.CharCount then scroll.CharCount:Hide() end
+    edit = scroll.EditBox
     edit:SetFontObject("GameFontHighlight")
+  end
+  if mono then
+    local file, size = edit:GetFont()
+    edit:SetFont(MONO, 12, "")
+    if not edit:GetFont() then edit:SetFont(file, size, "") end -- the game finds new files when it starts
+    edit:SetSpacing(2)
+    edit:SetEnabled(false)
+    local ruler, Fit = parent:CreateFontString(nil, nil, "GameFontNormal"), Sideways(scroll, D and 0 or 7)
+    ruler:SetFont(edit:GetFont())
+    ruler:Hide()
+    function edit.Show(text)
+      ruler:SetText(("0"):rep(#text:match("[^\n]*")))
+      local wide = math.max(width, ruler:GetUnboundedStringWidth() + 10)
+      edit:SetWidth(wide)
+      Fit(wide, width)
+      edit:SetText(text)
+      edit:SetCursorPosition(0) -- back to the top
+    end
   end
   edit:SetWidth(width)
   edit:SetMaxLetters(0)

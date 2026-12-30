@@ -20,7 +20,8 @@ function ConvertFrom-LuaString([string]$s) {
 }
 
 # the export is a flat list of strings: "#book|folder/file", "#sheet|name", then rows "a|b|c",
-# and "#text|folder/file" or "#backup|folder/file|time" followed by plain lines. the folder is the guild
+# and "#text|folder/file" or "#backup|folder/file|time" followed by plain lines. the folder is the guild, or
+# "Everything (private)"
 function Read-Books([string]$path) {
   $books = New-Object System.Collections.ArrayList
   $inExport = $false
@@ -115,6 +116,17 @@ function Write-Workbook([string]$path, $sheets) {
   } finally { $zip.Dispose(); $stream.Dispose() }
 }
 
+# the last backup of a day, for the last 5 days that have one. files with another name aren't ours
+function Remove-OldBackups([string]$folder) {
+  Get-ChildItem -LiteralPath $folder -Filter *.txt | Where-Object { $_.Name -match '^\d{4}-\d\d-\d\d, \d+ rows( \(other account\))?\.txt$' } |
+    Group-Object { $_.Name -replace ', \d+ rows', '' } | Group-Object { $_.Name -replace '^.{10}', '' } | ForEach-Object {
+      $days = @($_.Group | Sort-Object Name -Descending)
+      for ($i = 0; $i -lt $days.Count; $i++) {
+        @($days[$i].Group | Sort-Object LastWriteTimeUtc -Descending) | Select-Object -Skip ([int]($i -lt 5)) | Remove-Item -Force -ErrorAction SilentlyContinue
+      }
+    }
+}
+
 # ["guild"] = when its newest backup was made
 function Get-BackupTimes {
   foreach ($guild in Get-ChildItem -LiteralPath $OutFolder -Directory -ErrorAction SilentlyContinue) {
@@ -138,7 +150,13 @@ if ($Auto -and (Test-Path $MarkFile) -and [IO.File]::ReadAllText($MarkFile) -eq 
 Write-Host "Ledger saved by the game on $($saved.LastWriteTime -join ' and '). It saves when you log out."
 $complete = $true
 $written = @{}
-New-Item -ItemType Directory -Force -Path $OutFolder | Out-Null
+$private = Join-Path $OutFolder 'Everything (private)'
+New-Item -ItemType Directory -Force -Path $OutFolder, $private | Out-Null
+# up to 1.0.6 your own ledger was in the guild's folder
+foreach ($old in Get-ChildItem -Path (Join-Path $OutFolder '*\My personal ledger.xlsx'), (Join-Path $OutFolder '*\My personal ledger (other account).xlsx')) {
+  $name = $old.Name -replace 'ledger', "ledger, $($old.Directory.Name)"
+  Move-Item -LiteralPath $old.FullName -Destination (Join-Path $private $name) -Force -ErrorAction SilentlyContinue
+}
 foreach ($book in $saved | ForEach-Object { Read-Books $_.FullName } | ForEach-Object { $_ }) {
   $extension = if ($book.text) { 'txt' } else { 'xlsx' }
   $target = $OutFolder
@@ -155,6 +173,8 @@ foreach ($book in $saved | ForEach-Object { Read-Books $_.FullName } | ForEach-O
   }
   catch [IO.IOException] { Write-Host "Couldn't write $target. Close it in Excel and run this again."; $complete = $false }
 }
+Get-ChildItem -LiteralPath $OutFolder -Directory | ForEach-Object { Join-Path $_.FullName 'Backups' } |
+  Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Remove-OldBackups $_ }
 if ($Auto) {
   if ($complete) { [IO.File]::WriteAllText($MarkFile, $stamp) } # otherwise try again next time
   Get-BackupTimes

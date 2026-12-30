@@ -188,22 +188,30 @@ end
 
 -- what Each goes through as rows, without the Known(key) units that are on Selling. what you took out of a guild bank,
 -- out[key], is likely still the guild's, so that many are left out. nothing else of it? then it's there with
--- guilds = true
+-- guilds = true. soulbound ones get their own row, with bound = true, and they only count as one of those if there
+-- aren't enough others
 local function Unlisted(stage, Each, Known, out)
-  local byKey, rows, list = {}, {}, {}
-  Each(function(info, _, _, key)
-    if info.isBound then return end
-    if not byKey[key] then
-      byKey[key] = { stage = stage, key = key, link = info.hyperlink, name = ns.ItemName(info.hyperlink), qty = 0 }
-      rows[#rows + 1] = byKey[key]
+  local known, list = {}, {}
+  for _, bound in ipairs({ false, true }) do
+    local byKey, rows = {}, {}
+    Each(function(info, _, _, key)
+      if (info.isBound or false) ~= bound then return end
+      if not byKey[key] then
+        byKey[key] = { stage = stage, key = key, link = info.hyperlink, name = ns.ItemName(info.hyperlink), qty = 0,
+          bound = bound }
+        rows[#rows + 1] = byKey[key]
+      end
+      byKey[key].qty = byKey[key].qty + (info.stackCount or 1)
+    end)
+    for _, row in ipairs(rows) do
+      local key, all = row.key, row.qty
+      local selling, theirs = known[key] or Known(key), math.max(0, out[key] or 0)
+      row.qty, known[key] = math.max(0, all - selling), math.max(0, selling - all)
+      row.guilds = row.qty <= theirs or nil
+      out[key] = row.guilds and theirs - row.qty or 0
+      if not row.guilds then row.qty = row.qty - theirs end
+      if row.qty > 0 then list[#list + 1] = row end
     end
-    byKey[key].qty = byKey[key].qty + (info.stackCount or 1)
-  end)
-  for _, row in ipairs(rows) do
-    row.qty = row.qty - Known(row.key)
-    local theirs = math.max(0, out[row.key] or 0)
-    if row.qty > theirs then row.qty = row.qty - theirs else row.guilds = true end
-    if row.qty > 0 then list[#list + 1] = row end
   end
   return list
 end
@@ -287,7 +295,9 @@ end
 -- the same for all of it in your bags. some may be gone by the time you say yes
 function ns.Donate(row)
   for _, now in ipairs(ns.BagList()) do
-    if now.key == row.key and not now.guilds then ns.GiveToGuild(row, math.min(now.qty, row.qty)) end
+    if now.key == row.key and not now.guilds and not now.bound then
+      ns.GiveToGuild(row, math.min(now.qty, row.qty))
+    end
   end
 end
 
@@ -439,7 +449,7 @@ end
 -- gross, fee or net: the deposit only costs something once the listing fails. called again when the split
 -- between you and the guild changes
 local function IsListingOf(row, a) return row.type == "Listed" and row.auction == a.id and row.char == a.char end
-local function LogListing(a)
+function ns.LogListing(a)
   local journal = ns.db.journal
   local at = #journal + 1
   for i = #journal, 1, -1 do
@@ -477,7 +487,7 @@ function ns.SetDonor(lot, name)
   end
   for _, a in ipairs(ns.db.auctions) do
     for _, part in ipairs(a.guild == guildKey and a.parts or {}) do
-      if part.lot == lot.id then LogListing(a) break end
+      if part.lot == lot.id then ns.LogListing(a) break end
     end
   end
 end
@@ -551,7 +561,7 @@ local function GiveGuildTheLowest(key, guildKey)
       if pool[1].n == 0 then table.remove(pool, 1) end
     end
     a.guild = a.guildQty > 0 and guildKey or nil
-    LogListing(a)
+    ns.LogListing(a)
   end
 end
 
@@ -596,7 +606,7 @@ function ns.AddAuction(info)
     auction.relisted = ns.Relisting(id) or nil
     ns.SetRelist(id, false)
   end
-  LogListing(auction)
+  ns.LogListing(auction)
   if guild then GiveGuildTheLowest(info.key, guildKey) end
   ns.Changed()
   return auction
@@ -716,19 +726,75 @@ local function AskWhose(row, t)
   end
 end
 
+-- one mail can have sales from more than one auction in it if the price is the same, the guild's and your own too. the
+-- deposit that came back tells them apart: an auction for 8h cost more of it than one for 2h. if it can't, the ones the
+-- game said are sold go first, then the guild's, then the oldest. returns { { a = auction, n = units, refund } }, or nil
+-- if those auctions don't have that many left
+local function SoldFrom(sale)
+  local each, list, rates = sale.gross / sale.qty, {}, {} -- rate = the deposit for one
+  for _, a in ipairs(ns.db.auctions) do
+    if a.char == ns.Me() and a.name == sale.name and math.abs(a.unit - each) < 1 and a.t <= sale.t + 3600 then
+      list[#list + 1] = a
+    end
+  end
+  table.sort(list, function(a, b)
+    if (a.guildQty > 0) ~= (b.guildQty > 0) then return a.guildQty > 0 end
+    if a.t ~= b.t then return a.t < b.t end
+    return a.id < b.id
+  end)
+  for _, a in ipairs(list) do
+    if not tContains(rates, a.deposit / a.qty) then rates[#rates + 1] = a.deposit / a.qty end
+  end
+
+  -- adds n units to units[auction], from the ones with that rate or from any. false if there aren't that many
+  local function Take(units, n, rate)
+    for _, soon in ipairs({ true, false }) do
+      for _, a in ipairs(list) do
+        if not rate or math.abs(a.deposit / a.qty - rate) * sale.qty < 1 then
+          local most = soon and math.min(a.soldSoon or 0, ns.Remaining(a)) or ns.Remaining(a)
+          local more = math.max(0, math.min(n, most - (units[a] or 0)))
+          units[a], n = (units[a] or 0) + more, n - more
+        end
+      end
+    end
+    return n == 0
+  end
+
+  -- n of them with one rate and the rest with another: what adds up to the deposit? it can be a copper off
+  local best, bestOff = nil, 2
+  for n = sale.qty, 1, -1 do
+    for _, rate in ipairs(rates) do
+      for _, other in ipairs(rates) do
+        local off, units = math.abs(rate * n + other * (sale.qty - n) - sale.refund), {}
+        if off < bestOff - 0.5 and Take(units, n, rate) and Take(units, sale.qty - n, other) then
+          best, bestOff = units, off
+        end
+      end
+    end
+  end
+  if not best then
+    best = {}
+    if not Take(best, sale.qty) then return nil end
+  end
+
+  local from, left = {}, sale.refund
+  for _, a in ipairs(list) do
+    if (best[a] or 0) > 0 then
+      local refund = math.min(left, math.floor(a.deposit * best[a] / a.qty + 0.5))
+      from[#from + 1], left = { a = a, n = best[a], refund = refund }, left - refund
+    end
+  end
+  from[#from].refund = from[#from].refund + left
+  return from
+end
+
 -- sale = { name, qty, gross, cut, refund, t } from the sale mail. t = when the mail came, and that can be the day
 -- before. the rows are from now, like what you pay in, so a day's receipt has both. a mail that makes more than one
 -- row leaves its gross in row.mail
 function ns.BookSale(sale)
   local each = sale.gross / sale.qty
-  local a = Match(sale.name, function(a)
-    local samePrice = math.abs(a.unit - each) < 1
-    -- the mail's age is worked out from when it runs out, so the price counts for more
-    if ns.Remaining(a) < sale.qty or a.t > sale.t + 3600 and not samePrice then return nil end
-    return (a.t <= sale.t + 3600 and 8 or 0) + (samePrice and 4 or 0) + (ns.Remaining(a) == sale.qty and 2 or 0)
-      + (a.deposit - a.refund == sale.refund and 1 or 0)
-  end)
   local grossLeft, cutLeft, qtyLeft, rows = sale.gross, sale.cut, sale.qty, {}
+  local a
   local function Book(lot, n, own)
     local gross = n == qtyLeft and grossLeft or math.floor(sale.gross * n / sale.qty)
     local cut = n == qtyLeft and cutLeft or math.floor(sale.cut * n / sale.qty)
@@ -746,15 +812,28 @@ function ns.BookSale(sale)
     if a and not lot and not a.unsure then SoldMine(a.key, n) end
     rows[#rows + 1] = Journal(row)
   end
-  if a then
+  local from = SoldFrom(sale)
+  if not from then
+    a = Match(sale.name, function(a)
+      local samePrice = math.abs(a.unit - each) < 1
+      -- the mail's age is worked out from when it runs out, so the price counts for more
+      if ns.Remaining(a) < sale.qty or a.t > sale.t + 3600 and not samePrice then return nil end
+      return (a.t <= sale.t + 3600 and 8 or 0) + (samePrice and 4 or 0) + (ns.Remaining(a) == sale.qty and 2 or 0)
+        + (a.deposit - a.refund == sale.refund and 1 or 0)
+    end)
+    from = a and { { a = a, n = sale.qty, refund = sale.refund } } or {}
+  end
+  for _, part in ipairs(from) do
+    a = part.a
     -- the gold is mailed an hour after the sale, unless the game told us sooner
-    RecordOutcome(a, "Sold", sale.qty, a.soldAt or sale.t - 3600)
-    a.refund = a.refund + sale.refund
-    a.sold = a.sold + sale.qty
-    a.soldSoon = math.max(0, (a.soldSoon or 0) - sale.qty)
-    Consume(a, sale.qty, Book)
+    RecordOutcome(a, "Sold", part.n, a.soldAt or sale.t - 3600)
+    a.refund = a.refund + part.refund
+    a.sold = a.sold + part.n
+    a.soldSoon = math.max(0, (a.soldSoon or 0) - part.n)
+    Consume(a, part.n, Book)
     CloseIfDone(a, "Sold", sale.t)
-  else
+  end
+  if not a then
     Book(nil, sale.qty) -- we never saw this auction
     AskWhose(rows[1], sale.t)
   end
@@ -820,7 +899,7 @@ function ns.SettleOwner(item, isGuilds)
   elseif isGuilds then
     GiveSaleToGuild(sale, guildKey)
   end
-  if a then LogListing(a) end
+  if a then ns.LogListing(a) end
   ns.Changed()
 end
 
@@ -869,7 +948,7 @@ local function StrikePart(a, i, lot, guildKey)
   local copy = ListingRow(a, "guild", part.qty)
   copy.lot, copy.donor, copy.struck, copy.copy = lot.id, lot.donor, true, true
   if a.guildQty == 0 then a.guild = nil end
-  LogListing(a)
+  ns.LogListing(a)
   for j, r in ipairs(journal) do
     if IsListingOf(r, a) then table.insert(journal, j, copy) break end
   end
@@ -930,7 +1009,7 @@ local function RestoreLot(guild, guildKey, at)
         a.guild, a.guildQty, moved = guildKey, a.guildQty + part.qty, true
       end
     end
-    if moved then LogListing(a) end
+    if moved then ns.LogListing(a) end
   end
 end
 

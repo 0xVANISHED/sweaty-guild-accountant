@@ -29,7 +29,7 @@ What it does:
 
 - writes a receipt for Discord: what sold, what's listed, what's in the bank, who donated it
 
-- has a leaderboard for Discord: whose items made the most, who gave the most (just for guildies)
+- has a leaderboard for Discord: who gave the most, and in what way: gold, stuff that sold, stuff the guild keeps (just for guildies)
 
 - sorts the bank, one tab at a time. paint squares to say what goes where
 
@@ -94,9 +94,13 @@ Want something in a fixed spot? Pick a label next to the picture and paint squar
 
 **Reserved** squares are for what the guild keeps: never sold, never sorted, and taking something out of one by hand doesn't put it on **Selling**. What was in a square before you reserved it still gets sorted out. New deposits fill up from the left, so the right side works best.
 
-**Guild bank** shows what's in the bank and what it's worth. The bank tabs hang on the right side of the window, also the ones you can't take from. The one you pick counts for **Sort bank** too. **All** has everything. What's gray there is only to look at: protected, reserved or locked for your rank. **Auction house** is what the whole row realistically brings there, after the cut. Hover a row for the price of one, and where that's from. **Vendor** also says how much less that is. Click it to sort by that. **Advice** says what to do with it. **Vendor it!** pays the same or more than an auction. **Vendor...?** is a close call: nearly as much, right away. **DE + Sell** means disenchant it, the materials bring more than that. **DE** too, but the guild needs those, so keep them. Hover for what you get and what it's worth.
+**Guild bank** shows what's in the bank and what it's worth. The bank tabs hang on the right side of the window, also the ones you can't take from. It opens on the first one you can sell from, so not on a protected or locked one. The one you pick counts for **Sort bank** too, until you close the window. **All** has everything. What's gray there is only to look at: protected, reserved or locked for your rank. **Reserved** in red means the guild keeps it, so there's no button to sell it. **Auction house** is what the whole row realistically brings there, after the cut. Hover a row for the price of one, and where that's from. **Vendor** also says how much less that is. Click it to sort by that. **Advice** says what to do with it. **Vendor it!** pays the same or more than an auction. **Vendor...?** is a close call: nearly as much, right away. **DE + Sell** means disenchant it, the materials bring more than that. **DE** too, but the guild needs those, so keep them. Hover for what you get and what it's worth. **In bank** is how long the oldest one has been in there. Click it for what's been collecting dust the longest. Taking something out and putting it back doesn't count. `2+ days` means at least that long: it's older than the bank's log, or the game dropped the line before you came by.
 
-**Report > Leaderboard** ranks whose items made the most, and who gave the most in all: sold or not, gold too.
+**Report** is a **Receipt** or a **Leaderboard**, for today, the last few days or all time. The leaderboard ranks everybody by all they gave, and then for each way to help: gold, items that sold, and items that didn't, at least not yet. For all time it also says who's hot this week, once the bank's log is two weeks old.
+
+**Format for Discord** is ready to paste in a channel. **Format for Sheets** goes straight into Google Sheets or Excel, **Format CSV** is the same with commas. For a receipt those two have the ledger rows behind it, so **All time** is the whole ledger. On the right you see how it comes out.
+
+Click a column's title to sort by it, again to turn it around, a third time to go back to how it was. Names start at A, numbers with the most. Shift-click more titles to sort by those too. **Advice**, **Donor**, **Status** and **What** group things: they always count first, and the rest sorts what's in a group. So shift-click **Advice** on **Guild bank**, and you get the most expensive ones of each advice on top. The numbers next to the arrows say which one counts first.
 
 Away from the bank, **Guild bank** and **Sort bank** show the last known inventory, with an orange banner on top. Open the guild bank to update it.
 
@@ -115,9 +119,9 @@ Undercut auctions say by how much, in color:
 
 **Advice** says **Relist**, **Wait** or **Cancel and vendor it**, or nothing when it's fine. Hover for the reason. "Check for undercuts" looks again. **Cancel** shows what you lose, then takes three steps: cancel, get it from the mail, then post it at the new price or vendor it. The item goes back on **To sell**. Untick it to keep it, or **Untrack** to take it off the list. Not the guild's? **Not a guild item** takes it out of the books.
 
-Got something of your own to sell? **Selling > My bag** works just like **To sell**: same columns, tick box and buttons. It says **Mine**, and the guild's ledger, report and leaderboard leave it out. Tick it and it's on **To sell** too, for **Sell all queued**. If you took it out of the guild bank, it asks first. **Donate** gives it to the guild instead: it goes in the guild's ledger and on **To sell**, with you as the donor.
+Got something of your own to sell? **Selling > My bag** works just like **To sell**: same columns, tick box and buttons. The donor is your own name, in blue, and the guild's ledger, report and leaderboard leave it out. Tick it and it's on **To sell** too, for **Sell all queued**. If you took it out of the guild bank, it asks first. **Donate** gives it to the guild instead: it goes in the guild's ledger and on **To sell**, with you as the donor. Soulbound things are there too, with a gray name. Those can only go to a vendor or an enchanter.
 
-**My bank** shows what's in your own bank, with the same **Auction house**, **Vendor** and **Advice**. There are two ways to sell it. **Sell for guild** is a gift: it goes in the guild's ledger, with you as the donor. **Sell for myself** stays out of it, and the money is yours. Both take a stack to your bags and put it on **To sell**, shift-click takes all of it. Somewhere else you see what was in your bank last time. Without a guild you can still sell for yourself.
+**My bank** shows what's in your own bank, with the same **Auction house**, **Vendor** and **Advice**. There are two ways to sell it. **Sell for guild** is a gift: it goes in the guild's ledger, with you as the donor. **Sell for myself** stays out of it, and the money is yours. Both take a stack to your bags and put it on **To sell**, shift-click takes all of it. Soulbound things have a gray name and no buttons. Somewhere else you see what was in your bank last time. Without a guild you can still sell for yourself.
 
 Bait (a few units listed cheap, so you match them) is skipped when pricing. So is a huge markup on something vendors always have: it says **Bait AH Pricing** instead of a price. Turn that off in the settings. All these limits are there too.
 
@@ -127,19 +131,25 @@ Characters in different guilds? Every guild has its own ledger, logs, protected 
 
 Leave a guild and its books stay: sales still on the way get booked there, and items you still have for it show up as **From the guild bank?** in your next one. **Data** in the settings has every guild, also the ones you left, with what you still owe. Got a new name? It asks if that's the same guild.
 
-Every guild has a backup too. With the helper from the GitHub version you get one after you log out, in `Documents\Sweaty Guild Accountant\<guild>\Backups`. Without it, use **Copy backup** and keep the text somewhere. **Restore / add guild data** puts it back: paste the text, and it tells you what goes away before it does anything. **Undo restore** works for two weeks. Somebody else takes over the books? Send them the backup, with the gold and the items. There's nothing of your own in it. It's a handover: two people can't work in the same books.
+Every guild has a backup too. With the helper from the GitHub version you get one after you log out, in `Documents\Sweaty Guild Accountant\<guild>\Backups`. Without it, use **Copy backup** and keep the text somewhere. **Restore / add guild data** puts it back: paste the text, and it tells you what goes away before it does anything. **Undo restore** works for two weeks. Your own items and other guilds stay as they are.
+
+Somebody else takes over the books? Send them the guild's backup, with the gold and the items. There's nothing of your own in it, and nothing you marked as "Not a guild item". It's a handover: two people can't work in the same books.
+
+**Everything**, at the end of that list, is the backup for yourself: all guilds, your own items and sales, and the settings. The helper puts it in `Documents\Sweaty Guild Accountant\Everything (private)\Backups`, so don't share that folder. Putting it back takes all of it back to that day. Your Blizzard keys are never in a backup.
 
 The window opens by itself at the guild bank and the auction house. Under **Auto-open** in the settings you can turn that off, or turn it on for your own bank and vendors. Each one can open on its own page and filter, like **Selling: Listed** at the auction house. Your own bank opens on **My bank**. You can pick one for when you open it yourself too.
 
 | command | |
 |---|---|
 | `/sweaty` | open the window |
-| `/sweaty report today\|24h\|48h\|72h\|week\|all\|leaderboard` | Discord report |
+| `/sweaty report today\|24h\|48h\|72h\|week\|all` | Discord report, all time if you don't say |
+| `/sweaty report leaderboard week` | the leaderboard, same ranges |
 | `/sweaty tag [item] 20` | sell something already in your bags |
 | `/sweaty donor [item] Name` | set who donated it |
 | `/sweaty paid 12.5` | gold you paid in by hand. `-12.5` for gold you took out, or to undo a typo |
 | `/sweaty undercut 5` | percent below the lowest price. default 0, that matches it. the most it takes off is in the settings |
 | `/sweaty settings` | also under Options > AddOns |
+| `/sweaty debug` | copies all there is to know when you find a bug, see below |
 | `/sweaty minimap` | show or hide the minimap button |
 | `/sweaty daylight on\|off` | DaylightUI look |
 
@@ -147,7 +157,7 @@ The window opens by itself at the guild bank and the auction house. Under **Auto
 
 Things we just decided. Levels are for a max level of 60. (s) = you can change it in the settings.
 
-What the guild keeps. It says **Reserve** and is never in **Best to sell**:
+What the guild keeps. It says **Reserved**, has no button to sell it, and is never in **Best to sell**. You can still take it out by hand:
 
 - what raiders use: flasks, free action potions, mongoose, wizard oil, raid food and so on. the list is in `Prices.lua`, in english
 - the hard to get stuff that goes into those: black lotus, blackmouth oil, arcanite. not cloth, leather, common bars or stone
@@ -172,7 +182,7 @@ What to disenchant:
 - **DE** is when at least half of the time you get something the guild keeps (see above): dream dust, illusion dust, greater eternal essence, brilliant shards, nexus crystals. the rest is **DE + Sell**
 - on **My bank** and for your own stuff it's always **DE + Sell**
 - what it gives goes by item level, with the chances of the original game. green weapons of 21 to 30 give greater magic essence in Forever, not astral. blues up to 20 give something else too, so we don't say anything there
-- gear for raiders stays **Reserve**. crafted wands can't be disenchanted
+- gear for raiders stays **Reserved**. crafted wands can't be disenchanted
 - it only says so. no enchanter around? turn it off (s)
 
 What's best to sell:
@@ -184,7 +194,7 @@ What's best to sell:
 - the usual price is the median of the last 14 days, and needs 3 of them. until then it's TSM's, if you have it: the lower one of its market value and its historical price. 30% below that: wait
 - crates and writs that are cheap to fill go up, expensive ones go down
 - **DE + Sell** counts for what the materials bring. **DE** isn't in there, that's to keep
-- on **My bank** only the money counts, not what the guild could use, and nothing is **Reserve**
+- on **My bank** only the money counts, not what the guild could use, and nothing is **Reserved**
 
 Prices, bait and undercuts:
 
@@ -223,7 +233,7 @@ Whose money, whose credit:
 - whoever put it in the bank first gets the credit, also after somebody took it out and put it back
 - crafted by a guild member: all the credit is theirs. a maker from outside doesn't count
 - `/sweaty donor` beats all of that
-- leaderboard: what sold counts for what it made, the rest for today's price. gold counts minus what they took out. the same amount out and back in within the hour was only moved. taking your own stuff back doesn't count
+- leaderboard: what sold counts for what it made, the rest for today's price: in the bank, for sale, or used by somebody else. gold counts minus what they took out. repairs are on the guild. the game calls some of those withdrawals, so a withdrawal with copper in it counts as a repair. the same amount out and back in within the hour was only moved. taking your own stuff back doesn't count
 - the bank is worth what it goes for at the auction house now, before the cut, or at a vendor if that's more
 
 ## Auction data
@@ -237,13 +247,17 @@ Optional, everything works without it. It gets the prices from Blizzard every ho
 
 It gets the auction houses of all your characters. A new one counts once you've logged in and out with it.
 
-The setup makes eight more folders, `SweatyGuildAccountant_Data1` to `8`. The game reads a file only once, so each one is good for one update without a `/reload`.
+The setup makes three more folders, `SweatyGuildAccountant_Data1` to `3`. The game reads a file only once, so each one is good for one update without a `/reload`.
 
-It runs every 30 minutes, and also writes the ledger to `Documents\Sweaty Guild Accountant` as spreadsheets, with a folder for each guild and its backups. To stop it: `"Set up auction data.cmd" remove`.
+It runs every 30 minutes, and also writes the ledger to `Documents\Sweaty Guild Accountant` as spreadsheets, with a folder for each guild and its backups. Your own ledger and the backup of everything are in `Everything (private)`. It keeps the last backup of a day, for the last 5 days you played. To stop it: `"Set up auction data.cmd" remove`.
 
 The game saves the keys as plain text in `WTF\Account\<you>\SavedVariables\SweatyGuildAccountant_Data.lua`. Don't share that file.
 
 ## Debug
+
+Found a bug? Open **Debug** in the settings, or type `/sweaty debug`, and send me what you copy there. It's long, but Discord turns it into a file by itself. It has your whole ledger, your own items and sales, your settings, the prices it sees, its last errors and a list of your addons, so don't post it in public. Your Blizzard keys are never in it.
+
+Somebody sent you one? **Read debug data** on the same page shows what's in it. It only reads: your own books stay as they are, and it can't be restored like a backup.
 
 - Lua errors: install BugSack and BugGrabber, or `/console scriptErrors 1`.
 - Saved data: `WTF\Account\<you>\SavedVariables\SweatyGuildAccountant.lua`. Written on `/reload` and logout. When an update changes how it's saved, a copy of the old one stays in there for two weeks, under `backup`.
@@ -273,4 +287,4 @@ CurseForge needs the repo secret `CF_API_KEY` and the repo variable `CF_PROJECT_
 
 ## License
 
-[MIT](LICENSE). Doesn't cover the gif (`docs/accountant.gif`), that belongs to its owner. Auction data (c) Blizzard Entertainment.
+[MIT](LICENSE). Doesn't cover the gif (`docs/accountant.gif`), that belongs to its owner, or the font of the preview: [Source Code Pro](https://github.com/adobe-fonts/source-code-pro) by Adobe, under its [own license](SweatyGuildAccountant/Font/LICENSE.txt). Auction data (c) Blizzard Entertainment.

@@ -68,7 +68,9 @@ function Write-Lines([string]$path, $lines) {
 }
 
 # the addon loads one of these copies when you ask for new data without a reload
-$Spares = 1..8 | ForEach-Object { Join-Path $DataFolder "..\SweatyGuildAccountant_Data$_" }
+$Spares = 1..3 | ForEach-Object { Join-Path $DataFolder "..\SweatyGuildAccountant_Data$_" }
+# there were eight up to 1.0.6
+$OldSpares = 4..8 | ForEach-Object { Join-Path $DataFolder "..\SweatyGuildAccountant_Data$_" }
 
 function Copy-ToSpares {
   $toc = [IO.File]::ReadAllLines((Join-Path $DataFolder 'SweatyGuildAccountant_Data.toc'))
@@ -87,6 +89,7 @@ function Copy-ToSpares {
       Move-Item -LiteralPath "$target.tmp" -Destination $target -Force
     }
   }
+  $OldSpares | Where-Object { Test-Path $_ } | Remove-Item -Recurse -Force
   if ($new) { Write-Host 'Made the data folders. If the game is running, quit and start it again so it finds them.' }
 }
 
@@ -321,7 +324,7 @@ if ($Remove) {
   if (Test-Path $StateFolder) { Remove-Item $StateFolder -Recurse -Force }
   Write-Lines $DataFile @('-- Turned off.')
   Write-Lines $StatusFile @('-- Turned off.')
-  $Spares | Where-Object { Test-Path $_ } | Remove-Item -Recurse -Force
+  $Spares + $OldSpares | Where-Object { Test-Path $_ } | Remove-Item -Recurse -Force
   Write-Host "Stopped, and the data is deleted. To delete the keys too, click Forget keys in the addon's settings (the cog)."
   exit
 }

@@ -161,8 +161,8 @@ function ns.AutoOpen(place)
   return true
 end
 
--- guild.bank[tab] = { t, locked, items = { [slot] = { link, qty } } }: the bank as you last saw it, to look at when
--- you're somewhere else
+-- guild.bank[tab] = { t, locked, items = { [slot] = { link, qty } }, since = { [key] = t } }: the bank as you last saw
+-- it, to look at when you're somewhere else. since = from which look on an item was always there
 local function LastSeen(tab)
   local guild = ns.Guild()
   return guild and guild.bank[tab]
@@ -220,7 +220,7 @@ local function AddSlot(items, key, tab, slot)
     item = { key = key, link = link, qty = 0, icon = icon, stacks = {}, tabs = {}, made = {} }
     items[key] = item
   end
-  item.qty, item.tabs[tab] = item.qty + (qty or 1), true
+  item.qty, item.tabs[tab] = item.qty + (qty or 1), (item.tabs[tab] or 0) + (qty or 1)
   local maker = ns.Maker(link)
   if maker then item.made[maker] = (item.made[maker] or 0) + (qty or 1) end
   if not locked then table.insert(item.stacks, { tab = tab, slot = slot, qty = qty or 1 }) end
@@ -228,7 +228,7 @@ end
 
 -- what can be sold: everything outside the protected tabs and reserved squares, or with protected = true only what is
 -- inside those. view = what the Guild bank page shows, a tab or "All". there, locked tabs count as protected
--- [key] = { key, link, qty, icon, stacks = { { tab, slot, qty } }, tabs = { [tab] = true },
+-- [key] = { key, link, qty, icon, stacks = { { tab, slot, qty } }, tabs = { [tab] = qty },
 --   made = { [guild member] = qty } }
 function ns.ScanBank(protected, view)
   local guild = ns.Guild()
@@ -255,6 +255,14 @@ function ns.BagCounts()
   return n, links
 end
 
+-- up to 1.0.6 a look didn't say since when
+local function SeenSince(look)
+  if look and look.since then return look.since end
+  local since = {}
+  for _, item in pairs(look and look.items or {}) do since[ns.ItemKey(item[1]) or ""] = look.t end
+  return since
+end
+
 -- a tab that's still loading looks empty too. so an empty one only counts once you've been here for a bit, and not
 -- while the bank closes. until then we keep what we saw before
 local SURE = 5 -- seconds after opening the bank
@@ -264,10 +272,16 @@ local function Remember(closing)
   if not guild or not ns.BankReady() then return end
   local old, bank = guild.bank, {}
   Tabs(function(tab)
-    local seen, loading = { t = time(), locked = IsLocked(tab), items = {} }, false
+    local seen, loading = { t = time(), locked = IsLocked(tab), items = {}, since = {} }, false
+    local since = SeenSince(old[tab])
     for slot = 1, ns.SLOTS do
       local icon, qty, _, link = ns.BankSlot(tab, slot)
-      if link then seen.items[slot] = { link, qty or 1 } elseif icon then loading = true end
+      if link then
+        local key = ns.ItemKey(link) or ""
+        seen.items[slot], seen.since[key] = { link, qty or 1 }, since[key] or seen.t
+      elseif icon then
+        loading = true
+      end
     end
     local wasEmpty = old[tab] and not next(old[tab].items)
     if not next(seen.items) and not wasEmpty and (closing or GetTime() - openedAt < SURE) then loading = true end
@@ -448,7 +462,7 @@ function ns.TagFromBags(link, qty)
 end
 
 -- your own bank, for the My bank page
--- character.bank = { t, items = { { hyperlink, stackCount } } } is how it looked last time, without what's soulbound
+-- character.bank = { t, items = { { hyperlink, stackCount, isBound } } } is how it looked last time
 local ownOpen = false
 function ns.AtOwnBank() return ownOpen end
 function ns.OwnLastLook()
@@ -467,11 +481,11 @@ end
 
 local function RememberOwn()
   if not ownOpen then return end
-  local byKey, items = {}, {}
+  local loose, bound, items = {}, {}, {}
   EachInOwnBank(function(info, _, _, key)
-    if info.isBound then return end
+    local byKey = info.isBound and bound or loose
     if not byKey[key] then
-      byKey[key] = { hyperlink = info.hyperlink, stackCount = 0 }
+      byKey[key] = { hyperlink = info.hyperlink, stackCount = 0, isBound = info.isBound or nil }
       items[#items + 1] = byKey[key]
     end
     byKey[key].stackCount = byKey[key].stackCount + info.stackCount
@@ -519,7 +533,7 @@ function ns.TakeFromOwnBank(key, all, forGuild)
   if not ownOpen then ns.Print("Open your bank first.") return end
   for _, c in ipairs(StillComing()) do if c.key == key and c.forGuild ~= forGuild then return end end
   local item
-  for _, row in ipairs(ns.OwnBankList()) do if row.key == key then item = row end end
+  for _, row in ipairs(ns.OwnBankList()) do if row.key == key and not row.bound then item = row end end
   local stacks, new, qty = {}, 0, 0
   EachInOwnBank(function(info, bag, slot, k)
     if k ~= key or info.isLocked or info.isBound then return end
@@ -856,10 +870,22 @@ local function Replay(guild)
   return inBank, withdrawals, taken
 end
 
+-- since when a tab's log has every line. it's read whenever you're at the bank. so if it missed some, everything the
+-- game still had came in after your last visit: a full log without you in it
+local FULL = 25
+local function CompleteSince(log)
+  local others = 0
+  for i = #log, 1, -1 do
+    others = ns.IsMe(log[i].name) and 0 or others + 1
+    if others == FULL or i == 1 then return log[i].t end
+  end
+end
+
 local function Cache(guild)
   if not donorCache or donorCache.guild ~= guild then
-    donorCache = { guild = guild }
+    donorCache = { guild = guild, complete = {} }
     donorCache.items, donorCache.withdrawals, donorCache.taken = Replay(guild)
+    for tab, log in pairs(guild.log) do donorCache.complete[tab] = CompleteSince(log) end
   end
   return donorCache
 end
@@ -978,18 +1004,20 @@ function ns.ResolveDonors()
 end
 
 -- who most likely gave the qty units of this item that are in the bank now, in these tabs or outside the protected
--- ones: { { name, qty, t } }, latest first. no name for units we don't know, and no t for what a guild member made.
--- made and tabs are from ns.ScanBank
-function ns.Donors(key, qty, made, tabs)
+-- ones: { { name, qty, t } }, latest first, with t from their first one. no name for units we don't know, and no t for
+-- what a guild member made. made and tabs are from ns.ScanBank. with from, what came in since then has its own entry
+function ns.Donors(key, qty, made, tabs, from)
   local guild = ns.Guild()
   if not guild then return {} end
-  local list, byName, unknown, pile = {}, {}, qty, {}
+  local list, old, new, unknown, pile = {}, {}, {}, qty, {}
   local function Credit(name, n, t)
+    local byName = from and t and t >= from and new or old
     if not byName[name] then
       byName[name] = { name = name, qty = 0, t = t }
       list[#list + 1] = byName[name]
     end
-    byName[name].qty = byName[name].qty + n
+    local d = byName[name]
+    d.qty, d.t = d.qty + n, d.t and t and math.min(d.t, t) or d.t
     unknown = unknown - n
   end
   for name, n in pairs(made or {}) do Credit(name, n) end
@@ -1005,6 +1033,26 @@ function ns.Donors(key, qty, made, tabs)
   end
   if unknown > 0 or #list == 0 then list[#list + 1] = { qty = unknown } end
   return list
+end
+
+-- since when the oldest unit of an item is in the bank, and true if it can be longer. tabs = { [tab] = qty }
+function ns.InBankSince(key, tabs)
+  local guild, oldest, longer = ns.Guild(), time(), false
+  for tab, left in pairs(tabs) do
+    local pile = (Cache(guild).items[tab] or {})[key] or {}
+    for i = #pile, 1, -1 do
+      if left <= 0 then break end
+      oldest = math.min(oldest, pile[i].t)
+      if not pile[i].name then break end -- was there before the log
+      left = left - pile[i].qty
+    end
+    if left > 0 then
+      local look = guild.bank[tab]
+      longer = true
+      oldest = math.min(oldest, Cache(guild).complete[tab] or oldest, look and SeenSince(look)[key] or oldest)
+    end
+  end
+  return oldest, longer
 end
 
 -- one name for a stack taken out: whoever gave most of it, or nil
@@ -1027,14 +1075,15 @@ local function EveryItem()
   return items, tabs
 end
 
--- [your character] = what it paid the guild back, less what the guild paid out. seen = the last gold line in the log:
--- a payout after that isn't in there yet
-local function PaidBack(guildKey, WholeName, seen)
+-- [your character] = what it paid the guild back since then, less what the guild paid out. seen = the last gold line
+-- in the log: a payout after that isn't in there yet
+local function PaidBack(guildKey, WholeName, from, seen)
   local paid = {}
   for _, r in ipairs(ns.db.journal) do
     if r.side == "guild" and r.guild == guildKey and r.char then
       local char, amount = WholeName(r.char), r.paid or 0
-      paid[char] = (paid[char] or 0) + (amount < 0 and r.t > seen and 0 or amount)
+      if r.t < from or amount < 0 and r.t > seen then amount = 0 end
+      paid[char] = (paid[char] or 0) + amount
     end
   end
   return paid
@@ -1068,55 +1117,58 @@ local function OnlyMoved(gold)
   return moved
 end
 
--- everything people gave and didn't take back: { [name] = { gold, items = { [link] = qty } } }, and since when we know.
--- without what you took out to sell, that counts once it sells
-function ns.Gifts()
+-- the gold people gave since then, less what they took out: { [name] = copper }, and when the log starts. repairs are
+-- on the guild, and what you pay in for sales isn't a gift
+function ns.GoldGifts(from)
   local guild, guildKey = ns.Guild()
-  local gifts, since, gold, WholeName = {}, time(), ns.Lines(guild.moneyLog), ns.WholeNames(guildKey)
-  local function Gift(name)
-    name = WholeName(name)
-    gifts[name] = gifts[name] or { gold = 0, items = {} }
-    return gifts[name]
+  local gifts, gold, WholeName = {}, ns.Lines(guild.moneyLog), ns.WholeNames(guildKey)
+  local paid, moved = PaidBack(guildKey, WholeName, from, gold[1] and gold[#gold].t or 0), OnlyMoved(gold)
+  for _, r in ipairs(gold) do
+    local name = WholeName(r.name)
+    -- a repair can say it's a withdrawal, but nobody takes out 43s 26c. what the guild pays you can be like that
+    local repair = r.amount % 100 ~= 0 and not paid[name or ""]
+    local sign = r.kind == "deposit" and 1 or r.kind == "withdraw" and not repair and -1
+    if name and sign and r.t >= from and not moved[r] then gifts[name] = (gifts[name] or 0) + sign * r.amount end
   end
-  local function Give(name, link, qty)
-    if not name then return end
-    local items = Gift(name).items
-    items[link] = (items[link] or 0) + qty
-  end
-  local paid = PaidBack(guildKey, WholeName, gold[1] and gold[#gold].t or 0)
+  for name, amount in pairs(gifts) do gifts[name] = math.max(0, amount - (paid[name] or 0)) end
+  return gifts, gold[1] and gold[1].t or time()
+end
 
-  -- what's still in the bank
+-- the items people gave that didn't sell, at least not yet: { { name, link, qty, new = since then } }, and when the log
+-- starts. they're in the bank, for sale, or somebody else has them
+function ns.ItemGifts(from)
+  local guild, guildKey = ns.Guild()
+  local gifts, since, WholeName = {}, time(), ns.WholeNames(guildKey)
+  local function Give(name, link, qty, t)
+    if name and qty > 0 then
+      gifts[#gifts + 1] = { name = WholeName(name), link = link, qty = qty, new = t and t >= from }
+    end
+  end
+
   local items, tabs = EveryItem()
   for key, item in pairs(items) do
-    for _, d in ipairs(ns.Donors(key, item.qty, item.made, tabs)) do Give(d.name, item.link, d.qty) end
+    for _, d in ipairs(ns.Donors(key, item.qty, item.made, tabs, from)) do Give(d.name, item.link, d.qty, d.t) end
   end
+  for _, lot in ipairs(guild.lots) do Give(lot.donor, lot.link, lot.hand + lot.listed, lot.t) end
 
-  -- what somebody else took out and kept
-  local links, selling = {}, TakenToSell(guild)
+  local links, selling, yours = {}, TakenToSell(guild), {}
   for _, log in pairs(guild.log) do
     for _, r in ipairs(log) do
       since = math.min(since, r.t)
       if r.key then links[r.key] = Link(r.link) or links[r.key] or "item:" .. r.key:match("^%d+") end
     end
   end
+  for char in pairs(ns.MembersOf(guildKey)) do yours[WholeName(char)] = true end
   for who, piles in pairs(Cache(guild).taken) do
     for key, pile in pairs(piles) do
-      local skip = paid[WholeName(who)] and selling[key] or 0 -- you
+      local skip = yours[WholeName(who)] and selling[key] or 0
       for i = #pile, 1, -1 do
         local n = math.min(skip, pile[i].qty)
         skip = skip - n
-        if pile[i].name ~= who then Give(pile[i].name, links[key], pile[i].qty - n) end
+        if pile[i].name ~= who then Give(pile[i].name, links[key], pile[i].qty - n, pile[i].t) end
       end
     end
   end
-
-  local moved = OnlyMoved(gold)
-  for _, r in ipairs(gold) do
-    since = math.min(since, r.t)
-    local sign = r.kind == "deposit" and 1 or r.kind == "withdraw" and -1
-    if r.name and sign and not moved[r] then Gift(r.name).gold = Gift(r.name).gold + sign * r.amount end
-  end
-  for name, gift in pairs(gifts) do gift.gold = math.max(0, gift.gold - (paid[name] or 0)) end
   return gifts, since
 end
 

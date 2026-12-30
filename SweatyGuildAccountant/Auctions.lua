@@ -674,16 +674,20 @@ local function Expect(key, link, want, own, back)
   return m
 end
 
--- whole stacks first, then part of one, so exactly qty goes and your own units stay
+-- whole stacks first, then part of one, so exactly qty goes and your own units stay. a soulbound one only goes if you
+-- picked those, or if there's nothing else left
 local ourVendoring = false
-local function SellToMerchant(key, link, qty, mine)
+local function SellToMerchant(key, link, qty, mine, bound)
   if not atMerchant or moving[key] then return end
   local stacks = {}
   ns.EachBagItem(function(info, bag, slot, k)
-    if k ~= key or info.isLocked then return end
-    stacks[#stacks + 1] = { bag = bag, slot = slot, qty = info.stackCount or 1 }
+    if k ~= key or info.isLocked or bound and not info.isBound then return end
+    stacks[#stacks + 1] = { bag = bag, slot = slot, qty = info.stackCount or 1, bound = info.isBound }
   end)
-  table.sort(stacks, function(a, b) return a.qty > b.qty end)
+  table.sort(stacks, function(a, b)
+    if a.bound ~= b.bound then return b.bound end
+    return a.qty > b.qty
+  end)
   if not mine then Expect(key, link, qty, 0) end
   ourVendoring = true
   for _, s in ipairs(stacks) do
@@ -718,7 +722,7 @@ function ns.VendorThis(row)
   if row.guilds then
     text = text .. "\n\n|cffff9966You took these out of the guild bank. Only say yes if they're yours.|r"
   end
-  ns.Ask(text, function() SellToMerchant(row.key, row.link, qty, yours) end)
+  ns.Ask(text, function() SellToMerchant(row.key, row.link, qty, yours, row.bound) end)
 end
 
 -- right-clicking a tagged item at a merchant counts too. if you also have your own units of it, those go

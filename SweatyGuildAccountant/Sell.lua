@@ -596,7 +596,9 @@ end
 -- the rest of your bags, to pick your own from. the same kind of rows, with stage "bag"
 function ns.OtherItems()
   local rows = ns.BagList()
-  for _, row in ipairs(rows) do row.text = row.guilds and "From the guild bank?" or "In your bags" end
+  for _, row in ipairs(rows) do
+    row.text = row.guilds and "From the guild bank?" or row.bound and "Soulbound" or "In your bags"
+  end
   return rows
 end
 

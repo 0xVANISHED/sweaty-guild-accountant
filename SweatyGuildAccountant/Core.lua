@@ -1,5 +1,6 @@
 -- the boring stuff everything else leans on: saved data, helpers, slash commands
 local ADDON, ns = ...
+ns.VERSION = (C_AddOns.GetAddOnMetadata(ADDON, "Version") or "?"):gsub("^@.+@$", "dev") -- only a release has a number
 
 local defaults = {
   version = 7, -- a backup is saved like this too, so it has to go through the same updates (see ns.ReadBackup)
@@ -11,7 +12,9 @@ local defaults = {
   seenMail = {}, -- auction mail that is already booked
   pending = {},  -- [character] = sales whose gold is still on the way
   undo = {},     -- [guildKey] = { t, text }, its books from before you put a backup back
+  -- undoAll = { t, text }, everything from before you put all of it back
   -- backup = { t, db }, all of it from before an update that changes how it's saved
+  -- errors = the last ones of ours, see ns.DebugText
   settings = {
     undercut = 0, -- percent, 0 = match the lowest
     undercutMost = 10000, -- copper each, 0 = no limit
@@ -27,6 +30,7 @@ local defaults = {
       byHand = "none" },
     minimap = { hide = false }, -- and minimapPos once you drag it
     daylight = true,
+    backup = true, -- the helper keeps copies of everything
   },
 }
 ns.DEFAULTS = defaults.settings
@@ -384,16 +388,8 @@ local function Split(db)
   for _, name in ipairs({ "autoTag", "sortBy", "sortOrder", "special" }) do db.settings[name] = nil end
 end
 
-local KEEP_BACKUP = 14 * 86400
-ns.On("ADDON_LOADED", function(name)
-  if name ~= ADDON then return end
-  SweatyGuildAccountantDB = SweatyGuildAccountantDB or {}
-  ns.db = SweatyGuildAccountantDB
-  if (ns.db.version or defaults.version) < defaults.version then
-    ns.db.backup = { t = time(), db = CopyTable(ns.db) }
-  elseif ns.db.backup and ns.db.backup.t < time() - KEEP_BACKUP then
-    ns.db.backup = nil
-  end
+-- to what this version works with. also after you put back a backup of everything
+function ns.UpdateSave()
   ApplyDefaults(ns.db, defaults)
   if ns.db.version < 6 then
     -- by value is the default now, and there used to be more kinds of consumables
@@ -415,17 +411,35 @@ ns.On("ADDON_LOADED", function(name)
   for place, page in pairs(openOn) do
     -- its names up to 1.0.1 and 1.0.4
     if page == "sell:My bags" or page == "sell:My stuff" then openOn[place] = "sell:My bag" end
+    if page == "bank:Reserve" or page == "bank:Keep" then openOn[place] = "bank:Reserved" end -- up to 1.0.6
   end
-  for key, was in pairs(ns.db.undo) do if was.t < time() - KEEP_BACKUP then ns.db.undo[key] = nil end end
   for _, guild in pairs(ns.db.guilds) do ApplyDefaults(guild, guildDefaults) end
   for _, who in pairs(ns.db.chars) do ApplyDefaults(who, charDefaults) end
+end
+
+local KEEP_BACKUP = 14 * 86400
+ns.On("ADDON_LOADED", function(name)
+  if name ~= ADDON then return end
+  SweatyGuildAccountantDB = SweatyGuildAccountantDB or {}
+  ns.db = SweatyGuildAccountantDB
+  if (ns.db.version or defaults.version) < defaults.version then
+    ns.db.backup = { t = time(), db = CopyTable(ns.db) }
+  elseif ns.db.backup and ns.db.backup.t < time() - KEEP_BACKUP then
+    ns.db.backup = nil
+  end
+  ns.UpdateSave()
+  for key, was in pairs(ns.db.undo) do if was.t < time() - KEEP_BACKUP then ns.db.undo[key] = nil end end
+  if ns.db.undoAll and ns.db.undoAll.t < time() - KEEP_BACKUP then ns.db.undoAll = nil end
 end)
 
 function SweatyGuildAccountant_Toggle() ns.ToggleWindow() end
 
 local commands = {} -- /sweaty command rest
 
-function commands.report(rest) ns.ShowReport(rest ~= "" and rest:lower() or "week") end
+function commands.report(rest)
+  local range, leaderboard = rest:lower():gsub("leaderboard ?", "")
+  ns.ShowReport(leaderboard > 0 and "leaderboard" or "receipt", range ~= "" and range or "all")
+end
 
 -- for items whose donor the log is too young to know
 function commands.donor(rest)
@@ -463,6 +477,8 @@ function commands.minimap() ns.ShowMinimapButton(ns.db.settings.minimap.hide) en
 
 function commands.settings() ns.OpenSettings() end
 
+function commands.debug() ns.CopyDebug() end
+
 function commands.daylight(rest)
   ns.UseDaylight(rest:lower() ~= "off")
   ns.Print("DaylightUI's look is %s.", ns.db.settings.daylight and "on" or "off")
@@ -476,7 +492,7 @@ SlashCmdList.SWEATYGUILDACCOUNTANT = function(input)
   if command then command(rest)
   elseif name == "" then ns.ToggleWindow()
   else
-    ns.Print("/sweaty, or with: report today||24h||48h||72h||week||all||leaderboard, tag [item] 20, paid 12.5, "
-      .. "donor [item] Name, undercut 5, settings, minimap, daylight on||off")
+    ns.Print("/sweaty, or with: report [leaderboard] today||24h||48h||72h||week||all, tag [item] 20, paid 12.5, "
+      .. "donor [item] Name, undercut 5, settings, debug, minimap, daylight on||off")
   end
 end
