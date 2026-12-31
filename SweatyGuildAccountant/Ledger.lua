@@ -584,12 +584,12 @@ end
 function ns.AddAuction(info)
   local guild, guildKey = ns.Guild()
   local t, duration, deposit = info.t or time(), info.duration or 0, info.deposit or 0
-  local vendor = ns.VendorPrice(info.link)
   local auction = {
     id = info.id, key = info.key, link = info.link, name = info.name, char = ns.Me(),
     qty = info.qty, sold = 0, back = 0, unit = info.unit, lowest = info.lowest, older = info.older,
-    vendor = vendor, deposit = deposit, refund = 0, t = t, ends = t + duration, hours = duration / 3600,
-    house = GetRealZoneText(), neutral = ns.IsNeutralDeposit(deposit, vendor, info.qty, duration / 3600),
+    vendor = ns.VendorPrice(info.link), deposit = deposit, refund = 0, t = t, ends = t + duration,
+    hours = duration / 3600, house = GetRealZoneText(),
+    neutral = ns.IsNeutralDeposit(deposit, ns.BasePrice(info.link), info.qty, duration / 3600),
     scan = ns.LastScan(info.link), tsm = ns.LastTSM(info.key), guess = info.guess, unsure = info.unsure, parts = {},
     guildQty = 0,
   }
@@ -1094,7 +1094,7 @@ function ns.OpenAuctions(side, books)
       local gross = math.floor(a.unit * n)
       local cut = math.floor(gross * ns.Cut(a.neutral))
       rows[#rows + 1] = { type = "Sale", pending = rows == pending, key = a.key, link = a.link, name = a.name,
-        qty = n, gross = gross, cut = cut, net = gross - cut, donor = lot and lot.donor }
+        qty = n, gross = gross, cut = cut, net = gross - cut, donor = lot and lot.donor, char = a.char }
     end
     local function Split(lot, units, show)
       local n = math.min(units, sold)

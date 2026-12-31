@@ -4,6 +4,7 @@ local _, ns = ...
 ns.ROWS, ns.COLUMNS = 7, 14 -- of a bank tab. slots count down a column first, then on to the next one
 ns.SLOTS = ns.ROWS * ns.COLUMNS
 local TABS = MAX_GUILDBANK_TABS or 8
+local HOUR, DAY = 3600, 86400
 
 local BANKER = Enum.PlayerInteractionType.GuildBanker
 local isOpen, ready = false, false
@@ -158,6 +159,7 @@ end
 function ns.AutoOpen(place)
   if not ns.db.settings.autoOpen[place] or not HasBank() then return false end
   ns.OpenOn(place)
+  C_Timer.After(0, ns.ToFront) -- the game's window and your bags open at the same time, and they'd cover it
   return true
 end
 
@@ -263,6 +265,10 @@ local function SeenSince(look)
   return since
 end
 
+-- { guild, t = when you came, was = the last look at every tab before that, whole = all of those have loaded and there
+-- are no new ones, took = { [item ID] = units you took since }, checked = see NoteGone }
+local visit
+
 -- a tab that's still loading looks empty too. so an empty one only counts once you've been here for a bit, and not
 -- while the bank closes. until then we keep what we saw before
 local SURE = 5 -- seconds after opening the bank
@@ -270,7 +276,7 @@ local openedAt = 0
 local function Remember(closing)
   local guild = ns.Guild()
   if not guild or not ns.BankReady() then return end
-  local old, bank = guild.bank, {}
+  local old, bank, whole = guild.bank, {}, true
   Tabs(function(tab)
     local seen, loading = { t = time(), locked = IsLocked(tab), items = {}, since = {} }, false
     local since = SeenSince(old[tab])
@@ -286,14 +292,58 @@ local function Remember(closing)
     local wasEmpty = old[tab] and not next(old[tab].items)
     if not next(seen.items) and not wasEmpty and (closing or GetTime() - openedAt < SURE) then loading = true end
     if loading then bank[tab] = old[tab] else bank[tab] = seen end
+    whole = whole and not loading and visit.was[tab] ~= nil
     if not loading then ns.CheckStrays(tab) end
   end)
   if next(bank) then guild.bank = bank end
+  visit.whole = whole
 end
 
 local PATIENCE = 3 -- seconds the bags and the bank may be out of step
 local oneSided = {} -- [key] = since when only one side has changed
 local closedAt = 0
+
+local function ID(key) return (key or ""):match("^%d*") end
+
+-- what was in the bank last time, isn't now, and has no line in the log, which only goes back 25 of them. it goes in
+-- guild.gone = { { t = when you came, since = your last look, key, link, qty } }, again with every new look at the log,
+-- because a line can come in late. where the times are too rough to tell, it's not in there
+local LATE = 10 -- seconds the last log can take after the bank closed
+local function NoteGone(fromLog)
+  local guild = ns.Guild()
+  if not visit or visit.guild ~= guild or not visit.whole or next(oneSided) then return end
+  if not isOpen and GetTime() - closedAt > LATE then return end
+  local gone, items, since = {}, {}, visit.t
+  local function Count(id, n) gone[id] = (gone[id] or 0) + n end
+  for tab, look in pairs(visit.was) do
+    if not guild.bank[tab] then return end
+    since = math.min(since, look.t)
+    for _, item in pairs(look.items) do
+      local id = ID(ns.ItemKey(item[1]))
+      items[id] = item[1]
+      Count(id, item[2])
+    end
+    for _, item in pairs(guild.bank[tab].items) do Count(ID(ns.ItemKey(item[1])), -item[2]) end
+    for _, r in ipairs(ns.Lines(guild.log[tab] or {})) do -- the real time is up to an hour before r.t
+      local now = r.t > visit.t
+      local out = r.kind == "withdraw" or r.kind == "move" and not visit.was[r.to] -- to a tab you can't see
+      if out and r.t > look.t and not (now and ns.IsMe(r.name)) then
+        if not r.key then return end -- still loading
+        Count(ID(r.key), -(r.qty or 1))
+      elseif r.kind == "deposit" and r.key and r.t - HOUR > look.t and not now then
+        Count(ID(r.key), r.qty or 1)
+      end
+    end
+  end
+  visit.checked = fromLog
+  for i = #guild.gone, 1, -1 do if guild.gone[i].t == visit.t then table.remove(guild.gone, i) end end
+  for id, link in pairs(items) do
+    local qty = gone[id] - (visit.took[id] or 0)
+    if qty > 0 then
+      table.insert(guild.gone, { t = visit.t, since = since, key = ns.ItemKey(link), link = link, qty = qty })
+    end
+  end
+end
 
 -- the last thing you took can reach your bags just after the bank closed
 local function Watching() return ready and (isOpen or GetTime() - closedAt < PATIENCE) end
@@ -365,6 +415,7 @@ local function Settle(closing)
     if moved ~= 0 then
       bagBase[key], bankBase[key] = bagBefore + moved, bankBefore - moved
       protectedBase[key] = (protectedBase[key] or 0) - kept -- the rest of them can still be on the way
+      visit.took[ID(key)] = (visit.took[ID(key)] or 0) + moved
       dBag, dBank = dBag - moved, dBank + moved
     end
     if dBag == 0 and dBank == 0 then
@@ -379,6 +430,7 @@ local function Settle(closing)
     end
   end
   Remember(closing)
+  if not visit.checked then NoteGone() end
   ns.ResolveDonors()
   ns.Changed()
 end
@@ -568,7 +620,6 @@ end
 -- it gives whole hours ("3 hours ago"), so t can be up to an hour late. both have the oldest first:
 -- guild.log[tab] = { { t, kind, name, key, link, qty, from, to } }
 -- guild.moneyLog = { { t, kind, name, amount } }
-local HOUR, DAY = 3600, 86400
 local MONEY_LOG = TABS + 1
 
 -- the game calls a repair a withdrawal later on
@@ -756,6 +807,7 @@ local function ReadLog()
     end
   end
   new = Save(guild.moneyLog, lines) or new
+  NoteGone(true)
   if not new then return end
   donorCache = nil
   ns.ResolveDonors()
@@ -827,10 +879,10 @@ end
 -- taking it out and putting it back, in any tab, changes nothing. if you put back more than you took, the rest is
 -- yours. what went in last leaves first.
 -- returns [tab][key] = { { name, qty, t, n } }, newest last, where n counts up over all the tabs, every withdrawal
--- with whose items they were: { { name, key, qty, t, donor, givers } }, and what's still out: [who took it][key],
--- like the first
+-- with whose items they were: { { name, key, link, qty, t, donor, givers, tab, left = units not put back } }, and
+-- what's still out: [who took it][key], like the first
 local function Replay(guild)
-  local inBank, taken, withdrawals, count = {}, {}, {}, 0
+  local inBank, taken, withdrawals, out, count = {}, {}, {}, {}, 0
   local function Put(pile, name, qty, t)
     count = count + 1
     pile[#pile + 1] = { name = name, qty = qty, t = t, n = count }
@@ -853,17 +905,22 @@ local function Replay(guild)
       local bank, hand, qty = Pile(inBank, tab, r.key), Pile(taken, r.name or "", r.key), math.max(1, r.qty or 1)
       if r.kind == "deposit" then
         Move(hand, bank, qty, r.name, r.t)
+        local trips = Pile(out, r.name or "", r.key)
+        for i = #trips, 1, -1 do
+          local n = math.min(qty, trips[i].left)
+          trips[i].left, qty = trips[i].left - n, qty - n
+        end
       elseif r.kind == "move" and r.from == tab and r.to and r.to ~= tab then -- the other tab may show this line too
         Move(bank, Pile(inBank, r.to, r.key), qty, nil, r.t)
       elseif r.kind == "withdraw" then
         local first = #hand + 1
         Move(bank, hand, qty, nil, r.t) -- without a name it's from before the log
-        if not IsProtected(guild, tab) then
-          local givers = {}
-          for i = first, #hand do Gave(givers, hand[i].name, hand[i].qty) end
-          withdrawals[#withdrawals + 1] = { name = r.name, key = r.key, qty = qty, t = r.t, donor = Most(hand, first),
-            givers = givers }
-        end
+        local givers = {}
+        for i = first, #hand do Gave(givers, hand[i].name, hand[i].qty) end
+        local w = { name = r.name, key = r.key, link = Link(r.link), qty = qty, t = r.t, donor = Most(hand, first),
+          givers = givers, tab = tab, left = qty }
+        withdrawals[#withdrawals + 1] = w
+        table.insert(Pile(out, r.name or "", r.key), w)
       end
     end
   end
@@ -894,10 +951,10 @@ end
 -- used marks lines that belong to another batch. returns found, donor (nil when they went in before the oldest line),
 -- and everybody's share as { { name, qty } } once its lines have all of the batch
 local function FromLog(withdrawals, claim, used, orEarlier)
-  local need, donor, most = claim.qty, nil, 0
+  local guild, need, donor, most = ns.Guild(), claim.qty, nil, 0
   local found, earlier, givers = false, nil, {}
   for _, w in ipairs(withdrawals) do
-    if not used[w] and w.key == claim.key and need > 0 and ns.IsMe(w.name) then
+    if not used[w] and w.key == claim.key and need > 0 and ns.IsMe(w.name) and not IsProtected(guild, w.tab) then
       -- the log's times are only good to the hour
       if w.t >= claim.t - 600 and w.t <= claim.t + HOUR + 600 then
         used[w], found = true, true
@@ -1134,6 +1191,34 @@ function ns.GoldGifts(from)
   return gifts, gold[1] and gold[1].t or time()
 end
 
+-- [name] = true for your characters
+local function Yours(guildKey, WholeName)
+  local yours = {}
+  for char in pairs(ns.MembersOf(guildKey)) do yours[WholeName(char)] = true end
+  return yours
+end
+
+-- what other people took out of the bank and didn't put back, and what's gone and nobody knows who has it. as ledger
+-- rows to show, never saved or counted. your own are in the journal
+function ns.TakenByOthers()
+  local rows, guild, guildKey = {}, ns.Guild()
+  if not guild then return rows end
+  local WholeName = ns.WholeNames(guildKey)
+  local yours = Yours(guildKey, WholeName)
+  local function Add(char, r)
+    local row = { type = "Withdrawn", char = char, t = r.t, key = r.key, link = r.link, qty = r.left or r.qty,
+      took = r.qty, since = r.since, donor = r.donor, net = 0 }
+    row.name = ns.ItemName(ns.RowLink(row)) or "Item " .. r.key
+    rows[#rows + 1] = row
+  end
+  for _, w in ipairs(Cache(guild).withdrawals) do
+    local name = WholeName(w.name)
+    if w.left > 0 and not yours[name or ""] then Add(name, w) end
+  end
+  for _, r in ipairs(guild.gone) do Add(nil, r) end
+  return rows
+end
+
 -- the items people gave that didn't sell, at least not yet: { { name, link, qty, new = since then } }, and when the log
 -- starts. they're in the bank, for sale, or somebody else has them
 function ns.ItemGifts(from)
@@ -1151,14 +1236,13 @@ function ns.ItemGifts(from)
   end
   for _, lot in ipairs(guild.lots) do Give(lot.donor, lot.link, lot.hand + lot.listed, lot.t) end
 
-  local links, selling, yours = {}, TakenToSell(guild), {}
+  local links, selling, yours = {}, TakenToSell(guild), Yours(guildKey, WholeName)
   for _, log in pairs(guild.log) do
     for _, r in ipairs(log) do
       since = math.min(since, r.t)
       if r.key then links[r.key] = Link(r.link) or links[r.key] or "item:" .. r.key:match("^%d+") end
     end
   end
-  for char in pairs(ns.MembersOf(guildKey)) do yours[WholeName(char)] = true end
   for who, piles in pairs(Cache(guild).taken) do
     for key, pile in pairs(piles) do
       local skip = yours[WholeName(who)] and selling[key] or 0
@@ -1232,6 +1316,7 @@ end
 ns.On("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", function(kind)
   if kind ~= BANKER or not ns.Guild() then return end
   isOpen, ready, early, openedAt = true, false, false, GetTime()
+  visit = { guild = ns.Guild(), t = time(), was = ns.Guild().bank, took = {} }
   bagBase = ns.BagCounts()
   wipe(expect)
   wipe(oneSided)

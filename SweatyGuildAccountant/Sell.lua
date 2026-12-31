@@ -6,6 +6,7 @@ local _, ns = ...
 --   state  = "searching", "ready", "confirm" (needs a second click) or "posting"
 --   lowest = lowest price each on the auction house now. mine = it's your own
 --   other  = lowest is for the same item with a different random bonus
+--   less   = it usually goes for less than the lowest price, so that's the suggested one
 --   from   = where the suggested price comes from when nobody is selling it
 --   best, why, times = the suggested listing time, see ns.BestTime. picked = you chose one yourself
 --   neutral = this is a neutral auction house
@@ -34,22 +35,57 @@ local function Locate(id)
   return found
 end
 
+-- the auction house's own Sell page shows the same item, so you can see what else is up there. DaylightUI's page
+-- follows the game's. we still post from our panel
+local onPage -- where the item we put there is
+local follower
+local function ShowOnPage(location)
+  local house = AuctionHouseFrame
+  if location and house and house:IsShown() then
+    if not follower then
+      -- hides just before the auction house does. if our item was still there by then, the game would close and open
+      -- your bags in our name, and block what you use from them in combat. same for displayMode below
+      follower = CreateFrame("Frame", nil, house)
+      follower:SetScript("OnHide", function() ShowOnPage() end)
+    end
+    house:SetPostItem(location)
+    house.displayMode = nil
+    C_Item.UnlockItem(location) -- the page locks it, and Locate skips what's locked
+    onPage = location
+  elseif onPage then
+    local shown = house.CommoditiesSellFrame:GetItem() or house.ItemSellFrame:GetItem()
+    if shown == onPage then house:ClearPostItem() end -- else you put something there yourself
+    onPage = nil
+  end
+end
+
+local function ShowAgain()
+  local sale = ns.sale
+  if sale and sale.state ~= "posting" then ShowOnPage(Locate(sale.key)) end
+end
+-- the page takes nothing new while several of one item go up
+ns.On("AUCTION_MULTISELL_UPDATE", function(done, all) if done == all then C_Timer.After(0, ShowAgain) end end)
+-- you moved it. the page calls an empty slot an error
+ns.On("BAG_UPDATE_DELAYED", function() if onPage and not C_Item.DoesItemExist(onPage) then ShowAgain() end end)
+
 local function Suggest(sale)
   -- a price that's being posted or confirmed must stay what you clicked on
   if sale.edited or sale.state == "posting" or sale.state == "confirm" then return end
   local worth = ns.Worth(sale.link)
   local beat = sale.lowest or sale.checking and sale.stored
-  sale.from = nil
+  sale.from, sale.less = nil, nil
   if beat then
-    sale.unit = sale.mine and sale.lowest or ns.Beat(beat)
-  elseif worth.usual or worth.now then
-    sale.unit, sale.from = worth.usual or worth.now, worth.usual and "usual price" or "last price"
+    sale.unit = sale.mine and sale.lowest or ns.PostPrice(sale.link, beat, sale.neutral)
+    sale.less = not sale.mine and sale.unit < ns.Beat(beat)
+  elseif worth.usual or worth.real then
+    sale.unit = worth.usual or worth.real
+    sale.from = sale.unit == worth.now and not worth.usual and "last price" or "usual price"
   end
 end
 
 -- the deposit gives away which kind of auction house this is
 local function FindHouse(sale, deposit)
-  local neutral = ns.IsNeutralDeposit(deposit or ns.SaleDeposit(3), ns.VendorPrice(sale.link), sale.qty, 24)
+  local neutral = ns.IsNeutralDeposit(deposit or ns.SaleDeposit(3), ns.BasePrice(sale.link), sale.qty, 24)
   if neutral ~= nil then sale.neutral = neutral end
 end
 
@@ -73,7 +109,8 @@ end
 
 local function VendorPaysMore(sale)
   local total, lost = Proceeds(sale)
-  return sale.unit > 0 and ns.VendorPrice(sale.link) * sale.qty >= total - lost
+  local vendor = ns.VendorPrice(sale.link) * sale.qty
+  return sale.unit > 0 and vendor > 0 and vendor >= total - lost
 end
 
 -- the same by the last look at the auction house, or nil if that was over half an hour ago
@@ -113,6 +150,9 @@ local function Found(sale, rows, other)
   sale.fair = not other and lowest or nil
   sale.checking, sale.noAnswer = nil, nil
   if sale.state == "searching" then sale.state = "ready" end
+  if sale.fair and not ns.IsWatched(sale.key) then
+    ns.SawPrice(sale.key, sale.neutral, ns.VendorBait(sale.key, rows[1].unit) or lowest)
+  end
   local before = sale.unit
   Suggest(sale)
   if before > 0 and sale.unit ~= before then
@@ -120,9 +160,6 @@ local function Found(sale, rows, other)
     C_Timer.After(1.1, ns.Changed)
   end
   if sale.state == "ready" then SuggestTime(sale) end
-  if sale.fair and not ns.IsWatched(sale.key) then
-    ns.SawPrice(sale.key, sale.neutral, ns.VendorBait(sale.key, rows[1].unit) or lowest)
-  end
   Judge(sale)
   ns.Changed()
 end
@@ -204,6 +241,7 @@ local function OpenSale(id, location)
     SuggestTime(sale)
   end
   Search(sale, location)
+  ShowOnPage(location)
   ns.Changed()
 end
 
@@ -231,7 +269,7 @@ end
 function ns.Queue()
   local ids = {}
   for _, row in ipairs(ns.SellList()) do
-    local vendor = ns.VendorPaysMore(row.key) or ns.VendorOnly(row.link) and ns.VendorPrice(row.link) > 0
+    local vendor = ns.VendorPaysMore(row.key) or ns.VendorOnly(row.link)
     if row.stage == "hand" and row.inBags > 0 and not row.hold and not vendor then
       table.insert(ids, ns.Relisting(row.id) and 1 or #ids + 1, row.id)
     end
@@ -259,6 +297,7 @@ function Next()
     if run.vendor > 0 then ns.Print("Left %d for a vendor, that pays more.", run.vendor) end
   end
   ns.run = nil
+  ShowOnPage()
   ns.Changed()
 end
 
@@ -289,6 +328,7 @@ end
 
 function ns.CancelSale()
   ns.sale, ns.run = nil, nil
+  ShowOnPage()
   ns.Changed()
 end
 
@@ -345,7 +385,7 @@ local function Warning(sale, s, worth, location, normal)
   end
   if sale.qty > sale.hand then return ("%d of these are your own."):format(sale.qty - sale.hand) end
   if sale.unit <= 0 then return nil end
-  return ns.OtherHouse(sale.key, sale.qty, sale.neutral, s.total - s.lost, s.lost, worth.vendor)
+  return ns.OtherHouse(sale.key, sale.qty, sale.neutral, s.total - s.lost, s.lost, ns.BasePrice(sale.link))
 end
 
 -- what the panel shows: { deposit, total, lost, spike, low, unsure, warning, canPost }
@@ -353,6 +393,7 @@ function ns.SaleSummary()
   local sale = ns.sale
   local location, worth = Locate(sale.key), ns.Worth(sale.link)
   local fair = sale.fair or ns.NormalPrice(sale.link)
+  if fair and worth.goes and not sale.neutral then fair = math.min(fair, worth.goes) end
   local normal = Spike(sale, worth)
   local ready = C_AuctionHouse.IsThrottledMessageSystemReady()
   local s = {
@@ -377,6 +418,7 @@ local function Failed(sale)
   sale.state, sale.failed = "ready", true
   if ns.run then ns.run.done[sale.id] = nil end
   if ns.sale ~= sale then ns.Print("%s wasn't confirmed. Check your auctions first.", ns.Label(sale.link)) end
+  ShowAgain()
   ns.Changed()
 end
 
@@ -426,6 +468,8 @@ function ns.PostSale(sure)
   if needsConfirm and not confirming then
     sale.state, sale.confirm, inFlight = "confirm", location, nil
     if ns.run then ns.run.done[sale.id] = nil end
+  else
+    ShowOnPage() -- it's leaving your bags
   end
   ns.Changed()
 end
@@ -458,11 +502,12 @@ function ns.Untrack(row)
   end
 end
 
--- the list on the Selling page, in the order things need you. rows have
+-- the list on the Selling page. rows have
 --   stage, text, key, link, name, qty, unit, total, fees = the deposits these units lost
 --   id = see ns.Mine, and mine = true if it's yours, on the ones you can still do something with
 --   donors = { { name (nil if unknown), qty } }, biggest first
 --   strike = journal rows for ns.Strike, one for each batch in the row
+--   t = when the sale went in the ledger, or pending = the gold is still on the way
 --   inBags and hold while it's still to sell
 --   auction (its ID), canCancel, left, ends, cheaper, advice, look and odds once it's listed
 local STAGES = { "unsure", "hand", "ended", "listed", "soon", "booked", "paid" }
@@ -529,22 +574,15 @@ local function AddInHand(rows, guild, guildKey, lost)
   end
 end
 
-local RANK = { huge = 0, real = 1, bait = 2, small = 3 }
-local function Rank(row) return row.cheaper and RANK[row.cheaper.level] or row.advice and 1 or 3 end
-
 local function AddAuctions(stages, lots, guildKey, lost)
   local function AfterCut(a, qty) return math.floor(a.unit * qty * (1 - ns.Cut(a.neutral))) end
   local function Add(a, id, qty)
     local stage, text, cheaper, look = ns.AuctionStage(a)
     local row = { stage = stage, text = text, id = id, key = a.key, link = a.link, name = a.name, qty = qty,
       unit = a.unit, total = AfterCut(a, qty), auction = a.id, canCancel = stage == "listed" and a.char == ns.Me(),
-      left = ns.TimeLeft(a), ends = a.ends, cheaper = cheaper, look = look }
+      left = ns.TimeLeft(a), ends = a.ends, cheaper = cheaper, look = look, pending = stage == "soon" }
     if stage == "listed" then row.odds, row.advice = ns.ListedAdvice(a, cheaper) end
-    -- the ones that need you go first
-    local rows = stages[stage]
-    local at = #rows + 1
-    while at > 1 and Rank(rows[at - 1]) > Rank(row) do at = at - 1 end
-    table.insert(rows, at, row)
+    table.insert(stages[stage], row)
     return row
   end
   for _, a in ipairs(ns.db.auctions) do
@@ -575,7 +613,7 @@ local function AddSold(stages, guildKey, lost)
   local paid, sum = ns.Totals("guild", guildKey).paid, 0
   local function Row(stage, text, r)
     local row = { stage = stage, text = text, key = r.key, link = ns.RowLink(r), name = r.name, qty = r.qty,
-      unit = r.gross / r.qty, total = r.net }
+      unit = r.gross / r.qty, total = r.net, t = r.t }
     table.insert(stages[stage], stage == "unsure" and #stages.unsure + 1 or 1, row) -- newest sale first
     return row
   end

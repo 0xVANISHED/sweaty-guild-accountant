@@ -42,15 +42,17 @@ local function Hint(widget, title, text)
 end
 
 -- a scrolling table. spec has
---   columns = { { title, most, align, text(item), sortBy(item), az, groups, about(), own, spare }, ... }. a
---     column is as wide as what's in it on the whole page, up to most, so it stays where it is when you pick another
---     filter. own = it goes by what the filter shows. about() writes the title's tooltip
+--   columns = { { title, most, align, text(item), sortBy(item), az, groups, about(), means(item), own, spare }, ... }.
+--     a column is as wide as what's in it on the whole page, up to most, so it stays where it is when you pick another
+--     filter. own = it goes by what the filter shows. about() writes the title's tooltip, means(item) returns one for
+--     what the column says, nil for none
 --   az = sorting starts at A. without it the most comes first
 --   groups = lots of items have the same, so it counts before the other columns, and those sort what's in a group
 --   spare = 1 is the first to go when names would get smaller than NAME, then 2 and so on
 --   coins = text(item) returns gold, silver, copper and a note. each gets its own spot, so coins line up. a fifth text
 --     goes across the coins, instead of them
---   sort = the column it starts out sorted by. without one, items stay in the order they come in
+--   sort = the columns it starts out sorted by, and what's the same in the ones you click stays in that order. only the
+--     first one gets an arrow. a filter can have its own
 --   rows = how many it shows at most
 --   tooltip(item) writes a row's tooltip, style(row, item) does what isn't text
 --   setup(row) adds things to a new row. what goes at the end sits on row.tail, and tail is how wide that is.
@@ -79,23 +81,25 @@ local function List(parent, spec)
   local ruler, measured = Text(parent), {} -- [text] = how wide it is
   ruler:Hide()
 
-  -- list.sort = { { col, up }, ... }. each one is for what's the same in the ones before it
-  local start
+  -- list.sort = the titles you clicked: { { col, up }, ... }. each one is for what's the same in the ones before it,
+  -- and the rest goes by start
+  local start = spec.sort
+  list.sort = {}
   local function By(col) return { col = col, up = col.az } end
-  function list.SortBy(col)
-    start = col
-    list.sort = { col and By(col) }
-  end
-  list.SortBy(spec.sort)
 
   local function Sorted(col)
-    for i, by in ipairs(list.sort) do if by.col == col then return by, i end end
+    for i, by in ipairs(#list.sort > 0 and list.sort or { By(start[1]) }) do if by.col == col then return by, i end end
+  end
+
+  local function LikeItStarted()
+    local by = list.sort[1]
+    return not by or #list.sort == 1 and by.col == start[1] and by.up == by.col.az
   end
 
   -- the first click sorts by it, the second turns it around, the third takes it out. without shift it's just this one
   local function ClickTitle(col)
     local by, at = Sorted(col)
-    if not IsShiftKeyDown() then list.sort, at = { by }, 1 end
+    if not IsShiftKeyDown() or LikeItStarted() then list.sort, at = { by }, 1 end
     if not by then
       at = #list.sort + 1
       while col.groups and at > 1 and not list.sort[at - 1].col.groups do at = at - 1 end
@@ -105,7 +109,6 @@ local function List(parent, spec)
     else
       table.remove(list.sort, at)
     end
-    if #list.sort == 0 then list.SortBy(start) end
     ns.Refresh()
   end
 
@@ -143,6 +146,18 @@ local function List(parent, spec)
   end
   function list.click(item) if list.id then list.Pick(item) end end
 
+  -- a tooltip for just this cell. clicks still go to the row
+  local function AddHover(row, cell)
+    local hover = CreateFrame("Frame", nil, row)
+    hover:SetPoint("LEFT", cell[1])
+    hover:SetPoint("RIGHT", cell[1])
+    hover:SetHeight(ROW)
+    Tip(hover, function() return hover.means and Say(hover.means) end)
+    hover:SetMouseMotionEnabled(true)
+    hover:SetMouseClickEnabled(false)
+    cell.hover = hover
+  end
+
   local function MakeRow()
     local row = CreateFrame("Button", nil, child)
     row:SetHeight(ROW)
@@ -161,6 +176,7 @@ local function List(parent, spec)
         cell[t] = Text(row)
         cell[t]:SetJustifyH(t ~= 4 and col.align or "LEFT")
       end
+      if col.means then AddHover(row, cell) end
       row.cells[i] = cell
     end
     row.tail = CreateFrame("Frame", nil, row)
@@ -182,6 +198,11 @@ local function List(parent, spec)
     row.border:SetColorTexture(r, g, b)
     for i, says in ipairs(texts[item]) do
       for t, text in ipairs(row.cells[i]) do text:SetText(says[t] or "") end
+      local hover = row.cells[i].hover
+      if hover then
+        hover.means = columns[i].means(item)
+        hover:SetShown(hover.means ~= nil)
+      end
     end
     local picked = list.picked ~= nil and list.id(item) == list.picked
     if picked then list.item = item end
@@ -194,18 +215,18 @@ local function List(parent, spec)
 
   -- what's the same in all of them goes by name, then stays in the order it came in
   local function Sort(items)
-    if #list.sort == 0 then return end
-    local values = {}
+    local order, values = { unpack(list.sort) }, {}
+    for _, col in ipairs(start) do order[#order + 1] = By(col) end
     for at, item in ipairs(items) do
       local v = {}
-      for i, by in ipairs(list.sort) do v[i] = by.col.sortBy(item) or "\255" end -- no text is after Z
+      for i, by in ipairs(order) do v[i] = by.col.sortBy(item) or "\255" end -- no text is after Z
       v[#v + 1] = item.name or ""
       v[#v + 1] = at
       values[item] = v
     end
     table.sort(items, function(a, b)
       for i, va in ipairs(values[a]) do
-        local vb, by = values[b][i], list.sort[i]
+        local vb, by = values[b][i], order[i]
         if va ~= vb then
           if by and not by.up then return va > vb end
           return va < vb
@@ -314,6 +335,7 @@ local function List(parent, spec)
 
   -- returns the size it needs. view = the filter you're on, all = what the page has without it
   function list.Show(items, emptyText, opened, view, all)
+    start = view.sort or spec.sort
     Sort(items)
     MarkSorted()
     for i = #items, (spec.rows or #items) + 1, -1 do items[i] = nil end
@@ -492,10 +514,29 @@ local AUCTION = { title = "Auction house", coins = true, align = "RIGHT", text =
   end }
 
 local ADVICE_COLOR = {
-  ["Auction it"] = "ff66ff66", [ns.RESERVED] = "ffff6666", ["Vendor it!"] = "ffffcc66", ["Vendor...?"] = "ffffff66",
+  [ns.RESERVED] = "ffff6666", ["Reserve it"] = "ff33ccff",
+  ["Auction it"] = "ff66ff66", ["Vendor it!"] = "ffffcc66", ["Vendor...?"] = "ffffff66",
   Wait = "ffff9966", Relist = "ff66ff66", ["Cancel and vendor it"] = "ffffcc66",
   DE = "ffcc99ff", ["DE + Sell"] = "ffcc99ff", ["Cancel and DE"] = "ffcc99ff",
 }
+local ADVICE_WHY = {
+  [ns.RESERVED] = "On a reserved square, or in a protected or locked tab.",
+  ["Reserve it"] = "The guild needs it, so better not sell it.",
+  ["Auction it"] = "Brings the most on the auction house.",
+  ["Vendor it!"] = "A vendor pays the same or more.",
+  ["Vendor...?"] = "A vendor pays nearly as much, right away.",
+  Wait = "The price is low right now, so sell it later.",
+  ["No price"] = "No auction house price to go by yet.",
+  DE = "Disenchant it, the guild needs the materials.",
+  ["DE + Sell"] = "Disenchant it and sell the materials, that brings more.",
+  Relist = "Cancel it and list it again, or it likely won't sell in time.",
+  ["Cancel and vendor it"] = "Cancel it and vendor it, a sale likely won't bring more.",
+  ["Cancel and DE"] = "Cancel it and disenchant it, a sale likely won't bring more.",
+}
+local function AdviceWhy(item)
+  if item.advice == "Wait" and item.cheaper then return "Leave it up, it may still sell." end
+  return ADVICE_WHY[item.advice]
+end
 
 -- all of it at a vendor, and how much less that is than at the auction house
 local function VendorText(item)
@@ -515,10 +556,21 @@ local VENDOR = { title = "Vendor", coins = true, align = "RIGHT", text = VendorT
     Say(Colored(ADVICE_COLOR["Vendor...?"], ("Up to %d%% less: Vendor...?"):format(ns.db.settings.limits.vendor)))
     Say(Colored(ADVICE_COLOR["Vendor it!"], "The same or more: Vendor it!"))
   end }
-local ADVICE = { title = "Advice", most = 130, az = true, groups = true, sortBy = function(i) return i.advice end,
+local ADVICE = { title = "Advice", most = 130, az = true, groups = true, means = AdviceWhy,
+  sortBy = function(i) return i.advice end,
   text = function(i) return i.advice and Colored(ADVICE_COLOR[i.advice], i.advice) or "" end }
 local DONOR = { title = "Donor", most = 120, own = true, text = DonorText, az = true, groups = true,
   sortBy = DonorOrder }
+local WHEN = { title = "When", most = 110,
+  text = function(i)
+    if i.pending then return Colored("ffffd100", "Pending") end
+    return i.t and date("%b %d %H:%M", i.t) or ""
+  end,
+  sortBy = function(i) return i.pending and math.huge or i.t or 0 end,
+  about = function()
+    GameTooltip:AddLine("When")
+    Say("An auction counts as sold when you check your mail.")
+  end }
 
 -- a vendor compared to the auction house: less = -40 is 40% less
 local function CompareVendor(item)
@@ -562,17 +614,6 @@ end
 local function Since(t) return time() - t < 60 and "just now" or HowLong(t) .. " ago" end
 
 local SCORE_COLOR = { "ff9d9d9d", "ffffffff", "ffffff66", "ff66ff66", "ff33ccff" }
-local ADVICE_WHY = {
-  ["Auction it"] = "Not needed for raids, good price.",
-  [ns.RESERVED] = "The guild needs it.",
-  ["Vendor it!"] = "Best sold to a vendor.",
-  ["Vendor...?"] = "It pays nearly as much, right away.",
-  Wait = "The price is low right now.",
-  DE = "Worth more as materials, and the guild needs those.",
-  ["DE + Sell"] = "Worth more as materials.",
-  ["Cancel and vendor it"] = "A sale likely won't bring more.",
-  ["Cancel and DE"] = "A sale likely won't bring more.",
-}
 -- what to do about "No price"
 local function NoPriceWhy()
   if ns.db.settings.prices == "none" then return "Prices from other addons are off in the settings." end
@@ -625,16 +666,15 @@ local function ItemTooltip(item)
     Fact("Realistic price, each", Price(w.real))
     if w.why then Say(w.why, 0.6, 0.6, 0.6) end
   end
-  Fact("Vendor pays, each", Price(w.vendor))
+  if w.vendor > 0 then Fact("Vendor pays, each", ns.Coins(w.vendor)) else Say("Vendors won't buy it.") end
   if w.afterCut then Fact("All of it, after the 5% cut", Price(w.afterCut * item.qty)) end
   MaterialLines(item)
   if item.chance then Fact("Chance to sell", ("%d%%"):format(item.chance * 100)) end
   for _, line in ipairs(not item.bound and ns.MarketLines(item.key) or {}) do Fact(line[1], line[2]) end
-  local neutral = not item.bound and ns.BetterAtNeutral(item.key, item.qty, w.vendor)
+  local neutral = not item.bound and ns.BetterAtNeutral(item.key, item.qty, ns.BasePrice(item.link))
   if neutral then Say(neutral, 0.4, 1, 0.4) end
-  local why = item.advice == "No price" and not w.bait and NoPriceWhy() or ADVICE_WHY[item.advice]
-  if item.stage == "bank" and item.advice == "Auction it" then why = "Good price." end
-  if item.protected then why = "It's on a reserved square, or in a protected or locked tab." end
+  local why = AdviceWhy(item)
+  if item.advice == "No price" then why = not w.bait and NoPriceWhy() end
   if why and not (item.cheaper and item.advice == "Wait") then
     Say(item.advice .. (item.advice:find("[?!]") and " " or ": ") .. why)
   end
@@ -724,7 +764,9 @@ local function BankTabs(parent)
   end
 end
 
-local BEST = { name = "Best to sell", test = function(i) return i.rank end, hides = true,
+-- not a column, just what these start out sorted by
+local RANK = { { az = true, sortBy = function(i) return i.rank end } }
+local BEST = { name = "Best to sell", test = function(i) return i.rank end, hides = true, sort = RANK,
   about = "What the guild doesn't need, best first: what a vendor should get, then little use to the guild and good "
     .. "money." }
 local BANK_FILTERS = { { name = "All", test = Any }, BEST }
@@ -735,7 +777,8 @@ local function AddAdvice(filters, names)
     table.insert(filters, { name = advice, test = Test, hides = true })
   end
 end
-AddAdvice(BANK_FILTERS, { "Auction it", ns.RESERVED, "Vendor it!", "Vendor...?", "DE", "Wait", "No price" })
+AddAdvice(BANK_FILTERS, { "Auction it", "Reserve it", "Vendor it!", "Vendor...?", "DE", "Wait", "No price",
+  ns.RESERVED })
 
 local function UseText(item)
   if not item.score then return "..." end
@@ -744,7 +787,7 @@ end
 
 local IN_BANK = { title = "In bank", most = 70, align = "RIGHT", spare = 1,
   text = function(i) return i.longer and HowLong(i.since):gsub("%d+", "%0+") or HowLong(i.since) end,
-  sortBy = function(i) return Age(i.since) end,
+  sortBy = function(i) return Age(i.since) + (i.longer and 0.5 or 0) end, -- 2+ days is more than 2 days
   about = function()
     GameTooltip:AddLine("How long it's been collecting dust")
     Say("The oldest one counts. Taking it out and putting it back changes nothing.")
@@ -801,19 +844,6 @@ local function Worth(items)
 end
 local function Count(items) return #items == 1 and "1 item" or #items .. " items" end
 
--- Best to sell starts with the best, the other filters go by price. returns Pick(best, items), for when you pick
--- another one
-local function SortFor(list)
-  local ranked = false
-  return function(best, items)
-    if best ~= ranked then
-      ranked = best
-      list.SortBy(not best and AUCTION or nil)
-    end
-    if best then table.sort(items, function(a, b) return a.rank < b.rank end) end
-  end
-end
-
 local GRAB = 92 -- how wide "Grab 'n sell" is
 local function BuildBank(page)
   local Mark
@@ -823,7 +853,7 @@ local function BuildBank(page)
   body:SetPoint("TOPLEFT", 0, -TOP)
   body:SetPoint("BOTTOMRIGHT")
 
-  local list = List(body, { columns = BANK_COLUMNS, sort = AUCTION, tooltip = BankTooltip, tail = GRAB,
+  local list = List(body, { columns = BANK_COLUMNS, sort = { AUCTION }, tooltip = BankTooltip, tail = GRAB,
     setup = function(row)
       row.grab = RowButton(row, "Grab 'n sell", GRAB, "Take a stack to sell",
         "Shift-click takes all. Put it back to undo.", function(item) ns.TakeToSell(item, IsShiftKeyDown()) end)
@@ -835,7 +865,6 @@ local function BuildBank(page)
       row.grab:SetShown(item.advice ~= ns.RESERVED)
       Enable(row.grab, ns.BankReady())
     end })
-  local Sort = SortFor(list)
 
   local label = Text(page)
   Foot(label, page, "RIGHT")
@@ -856,7 +885,6 @@ local function BuildBank(page)
 
     local all = BankItems(tab)
     local items, filter = Filter(all)
-    Sort(filter == BEST, items)
     local counts = {}
     for _, item in ipairs(items) do
       if not item.gray or filter.name == ns.RESERVED then counts[#counts + 1] = item end
@@ -878,9 +906,8 @@ local function IfYours(item, onYes)
 end
 
 -- the same for your own bank. it's a page of its own, never a pick next to the guild's
-local MY_BEST = { name = BEST.name, test = BEST.test, hides = true,
-  about = "What a vendor should get first, then what brings the most." }
-local MY_FILTERS = { { name = "All", test = Any }, MY_BEST }
+local MY_FILTERS = { { name = "All", test = Any }, { name = BEST.name, test = BEST.test, hides = true, sort = RANK,
+  about = "What a vendor should get first, then what brings the most." } }
 AddAdvice(MY_FILTERS, { "Auction it", "Vendor it!", "Vendor...?", "DE", "Wait", "No price" })
 
 local function MyBankItems()
@@ -908,8 +935,8 @@ local function BuildMyBank(page)
   body:SetPoint("TOPLEFT", 0, -TOP)
   body:SetPoint("BOTTOMRIGHT")
 
-  local list = List(body, { columns = { ITEM, QTY, AUCTION, VENDOR, ADVICE }, sort = AUCTION, tooltip = MyBankTooltip,
-    tail = 2 * SELL_FOR + 6,
+  local list = List(body, { columns = { ITEM, QTY, AUCTION, VENDOR, ADVICE }, sort = { AUCTION },
+    tooltip = MyBankTooltip, tail = 2 * SELL_FOR + 6,
     setup = function(row)
       row.forGuild = RowButton(row, "Sell for guild", SELL_FOR, "Take a stack to sell for the guild",
         "On To sell and in the guild ledger, with you as the donor. Shift-click takes all.",
@@ -927,13 +954,11 @@ local function BuildMyBank(page)
       Enable(row.forGuild, ns.AtOwnBank() and ns.Guild() ~= nil)
       Enable(row.forMe, ns.AtOwnBank())
     end })
-  local Sort = SortFor(list)
 
   return function(opened)
     local nothing, strip = Mark()
     local all = MyBankItems()
     local items, filter = Filter(all)
-    Sort(filter == MY_BEST, items)
     SayTop(Count(items), { Worth(items) })
     local empty = nothing and "Open your bank to see what's in it." or "Nothing here."
     local width, height = list.Show(items, empty, opened, filter, all)
@@ -966,16 +991,17 @@ local NOT_GUILDS = "Crosses it out of the guild ledger and makes it yours. You c
 -- what we know of the auction house, and where your price comes from
 local function MarketText(sale)
   if sale.state == "searching" then return "Checking the auction house..." end
+  local less = sale.less and ", but it usually goes for less" or ""
   if sale.lowest and type(sale.bait) == "table" then
-    return ("Going by %s each. Possible bait skipped: %d at %s."):format(
-      ns.Coins(sale.lowest), sale.bait.qty, ns.Coins(sale.bait.unit))
+    return ("Going by %s each%s. Possible bait skipped: %d at %s."):format(
+      ns.Coins(sale.lowest), less, sale.bait.qty, ns.Coins(sale.bait.unit))
   end
   if sale.lowest then
     local whose = sale.mine and " (yours, so matched)" or sale.other and " (with another bonus)" or ""
-    return ("Lowest now %s each%s"):format(ns.Coins(sale.lowest), whose)
+    return ("Lowest now %s each%s%s"):format(ns.Coins(sale.lowest), whose, less)
   end
   if sale.stored and (sale.checking or sale.noAnswer) then
-    return ("Last price %s each (%s). %s"):format(ns.Coins(sale.stored), sale.source,
+    return ("Last price %s each (%s)%s. %s"):format(ns.Coins(sale.stored), sale.source, less,
       sale.checking and "Checking..." or "No answer from the auction house.")
   end
   return (sale.noAnswer and "No answer from the auction house." or "Nobody else is selling it.")
@@ -1203,7 +1229,7 @@ local STAGE_COLOR = {
   unsure = "ffffd100", bag = "ffffffff", hand = "ffffffff", ended = "ffff9966", listed = "ff33ccff", soon = "ffffd100",
   booked = "ff66ff66", paid = "ff9d9d9d",
 }
-local SOLD = { soon = true, booked = true, paid = true }
+local SOLD = { soon = 1, booked = 2, paid = 3 } -- in the order they happen
 
 -- its text and color, one color for all of it, coins too
 local function StageText(item)
@@ -1216,6 +1242,9 @@ end
 -- how wide "Cancel (Open AH)" is, and the ones next to each other
 local CANCEL, BUTTON = 118, 78
 
+local STATUS = { title = "Status", most = 330, own = true, text = StageText, az = true, groups = true,
+  sortBy = function(i) return (SOLD[i.stage] or 0) .. i.text end }
+
 local SELL_FILTERS = {
   { name = "To sell", test = function(i) return i.stage == "hand" end, tail = 2 * BUTTON + 6,
     empty = "Nothing to sell. Take something out of the guild bank, or sell your own from My bag or My bank." },
@@ -1223,7 +1252,7 @@ local SELL_FILTERS = {
   { name = "Check your mail", test = function(i) return i.stage == "ended" end, hides = true },
   { name = "Listed", test = function(i) return i.stage == "listed" end },
   { name = "Undercut", test = function(i) return i.cheaper ~= nil end },
-  { name = "Sold", test = function(i) return SOLD[i.stage] end },
+  { name = "Sold", test = function(i) return SOLD[i.stage] end, sort = { STATUS, WHEN } },
   { name = "My bag", test = function(i) return i.stage == "bag" or i.stage == "hand" and i.mine and i.inBags > 0 end,
     apart = true, tail = 3 * BUTTON + 12, about = "Your own things. The money is yours." },
 }
@@ -1231,8 +1260,7 @@ local SELL_FILTERS = {
 local SELL_COLUMNS = {
   { title = "", most = 26, text = function(i) return Unlisted(i) and " " or "" end }, -- room for the tick box
   ITEM, QTY, AUCTION, VENDOR, ADVICE,
-  { title = "Status", most = 330, own = true, text = StageText, az = true, groups = true,
-    sortBy = function(i) return i.text end },
+  STATUS, WHEN,
   { title = "Time left", most = 60, align = "RIGHT", spare = 3,
     text = function(i) return i.stage == "listed" and i.left or "" end,
     sortBy = function(i)
@@ -1333,7 +1361,7 @@ local function BuildSell(page)
   area:SetPoint("TOPLEFT", 0, -TOP)
   local _, RefreshPanel = BuildSalePanel(page)
 
-  local list = List(area, { columns = SELL_COLUMNS, hides = true, tooltip = SellTooltip,
+  local list = List(area, { columns = SELL_COLUMNS, sort = { AUCTION }, hides = true, tooltip = SellTooltip,
     setup = function(row)
       row.queued = Look.Check(row, function(on)
         local item = row.item
@@ -1422,6 +1450,8 @@ local LEDGER_FILTERS = {
   { name = "All", test = Any },
   { name = "Sold", test = function(r) return r.type == "Sale" or r.type == "Vendored" end },
   { name = "Listed", test = function(r) return r.type == "Listed" end },
+  { name = "Taken", test = function(r) return r.type == "Taken" or r.type == "Withdrawn" end,
+    about = "Out of the guild bank, by anyone." },
   { name = "Lost deposits", test = function(r) return r.type == "Lost deposit" end },
   { name = "Paid in", test = function(r) return r.type == "Paid to guild" end, hides = true },
   { name = "Paid out", test = function(r) return r.type == "Paid to you" end, hides = true },
@@ -1455,13 +1485,13 @@ local function Toll(item)
   return r.type == "Listed" and r.deposit or (r.cut or 0) + (r.fee or 0)
 end
 
-local WHEN = { title = "When", most = 110,
-  text = function(i) return i.row.pending and Colored("ffffd100", "Pending") or date("%b %d %H:%M", i.row.t) end,
-  sortBy = function(i) return i.row.pending and math.huge or i.row.t end }
 local LEDGER_COLUMNS = {
   WHEN,
   { title = "What", most = 110, text = TypeText, az = true, groups = true,
     sortBy = function(i) return i.row.type end },
+  { title = "Who", most = 100, az = true, groups = true,
+    text = function(i) return ns.ShortName(i.row.char) or Colored(nil, "Unknown") end,
+    sortBy = function(i) return i.row.char end },
   ITEM, QTY,
   { title = "Sale price", coins = true, align = "RIGHT", text = function(i) return RowCoins(i, SalePrice(i)) end,
     sortBy = SalePrice },
@@ -1487,6 +1517,10 @@ local function LedgerTooltip(item)
     Say("Not counted yet. You get the deposit back if it sells.")
   end
   if r.pending then Say("Sold. Counts when the gold arrives by mail.", 1, 0.82, 0) end
+  if (r.took or r.qty) > r.qty then Say(("Took %d and put %d back."):format(r.took, r.took - r.qty)) end
+  if r.since then
+    Say(("Gone since you last looked, %s. The bank's log doesn't say who."):format(date("%b %d %H:%M", r.since)))
+  end
   if r.covered then Say("The guild's item. You pay for its lost deposits.") end
   if r.struck then Say("Crossed out, not counted.", 1, 0.4, 0.4) end
 end
@@ -1523,9 +1557,9 @@ local function StyleLedgerRow(row, item)
     or "Interface\\RaidFrame\\ReadyCheck-NotReady")
 end
 
--- newest first: sales whose gold is still on the way, then the journal
+-- sales whose gold is still on the way, the journal, and what others took
 local function LedgerRows(side, books)
-  local rows = {}
+  local rows = side == "guild" and ns.TakenByOthers() or {}
   for _, r in ipairs((ns.OpenAuctions(side, books))) do rows[#rows + 1] = r end
   for i = #ns.db.journal, 1, -1 do
     local r = ns.db.journal[i]
@@ -1568,7 +1602,7 @@ local function BuildLedger(page)
   local area = CreateFrame("Frame", nil, page)
   area:SetPoint("TOPLEFT", 0, -TOP)
   area:SetPoint("BOTTOMRIGHT")
-  local list = List(area, { columns = LEDGER_COLUMNS, sort = WHEN, rows = 200, tooltip = LedgerTooltip,
+  local list = List(area, { columns = LEDGER_COLUMNS, sort = { WHEN }, rows = 200, tooltip = LedgerTooltip,
     setup = SetupLedgerRow, style = StyleLedgerRow, tail = 20 })
 
   local function ShowDebt(owed)
@@ -1594,7 +1628,8 @@ local function BuildLedger(page)
     local all, items = LedgerRows(side, books), {}
     local found, filter = Filter(all)
     for i, r in ipairs(found) do
-      items[i] = { row = r, link = ns.RowLink(r), icon = r.paid and COIN or nil, name = r.name, qty = r.qty }
+      items[i] = { row = r, link = ns.RowLink(r), icon = r.paid and COIN or nil, name = r.name, qty = r.qty, t = r.t,
+        pending = r.pending }
     end
     local empty = #all > 0 and "Nothing here." or side == "guild" and "Nothing yet." or "No auctions of your own yet."
     local width, height = list.Show(items, empty, opened, filter, items)
@@ -1738,9 +1773,10 @@ local function ViewOnly(tab) return tab and (tab.locked or tab.protected) end
 local function CanPaint(tab) return tab and not ViewOnly(tab) and not ns.Sorting() end
 
 -- hold the mouse button and move over squares to paint them. start on one that has that paint, and it comes off.
--- without a label it moves all squares of a color. view is what the Sort bank page has going on:
+-- without a label it moves all squares of a color, and a click picks its label.
+-- view is what the Sort bank page has going on:
 --   tab = the one it shows, brush = the label you picked, hovered = the type under the mouse
---   grab = what you're dragging: { name, squares, paint = all of it from before, x, y, by }
+--   grab = what you're dragging: { name, squares, paint = all of it from before, x, y, by, moved }
 local function Painter(page, cells, view)
   local painter = CreateFrame("Frame", nil, page)
   local erase, going, lastX, lastY = false, false, 0, 0
@@ -1787,6 +1823,7 @@ local function Painter(page, cells, view)
   local function DragTo(x, y)
     local grab = view.grab
     local columns, rows = math.floor(x / CELL) - grab.x, math.floor(y / CELL) - grab.y
+    if columns ~= 0 or rows ~= 0 then grab.moved = true end -- so it's no click any more
     local paint, by = ns.MovePaint(grab.paint, grab.name, grab.squares, columns, rows)
     if by == grab.by then return end
     grab.by = by
@@ -1800,7 +1837,7 @@ local function Painter(page, cells, view)
   end
 
   painter:SetScript("OnUpdate", function()
-    if not IsMouseButtonDown("LeftButton") or not CanPaint(view.tab) then
+    if not IsMouseButtonDown("LeftButton") or not CanPaint(view.tab) or not (view.grab or view.brush) then
       painter:Hide()
       if view.grab then Drop() end
     elseif view.grab then
@@ -1839,7 +1876,8 @@ local function CellTooltip(cell, view)
     Say(cell.paint .. " go here first.", cell.r, cell.g, cell.b)
   end
   if not CanPaint(view.tab) then return end
-  if not view.brush and cell.kind then Say("Drag to move all of " .. cell.kind .. ".") end
+  if view.brush then return Say(("Right-click to let go of %s."):format(view.brush)) end
+  if cell.kind then Say(("Click to pick %s, drag to move all of it."):format(cell.kind)) end
   if item then Say("Right-click to move it in or out of Quest, raid and keys.") end
 end
 
@@ -1883,6 +1921,7 @@ local function Labels(page, x, width, view)
       view.brush = view.brush ~= chip.brush.name and chip.brush.name or nil
       ns.Refresh()
     end)
+    chip:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     chip:RegisterForDrag("LeftButton")
     chip:SetScript("OnDragStart", function()
       if chip.brush.name == ns.RESERVED or ns.Sorting() then return end
@@ -1980,20 +2019,38 @@ local function PaintButtons(page, x, y, view)
   end
 end
 
--- "Inside a group, by" and its buttons, up to x. returns a function to refresh them
-local function OrderButtons(page, x)
-  local buttons, first = {}, nil
-  for i = #ns.SORT_BY, 1, -1 do
-    local by = ns.SORT_BY[i]
-    first = Look.Choice(page, by, 64, function() ns.SetSortBy(by) end)
-    first:SetPoint("TOPRIGHT", page, "TOPLEFT", x - (#ns.SORT_BY - i) * 70, 0)
-    buttons[by] = first
+-- a label with a button for each name next to it. returns all of that, and { [name] = button }
+local function ButtonRow(page, words, names, width, onPick)
+  local box, buttons = CreateFrame("Frame", nil, page), {}
+  local label = Text(box)
+  label:SetPoint("LEFT")
+  label:SetText(words)
+  local x = label:GetUnboundedStringWidth() + 8
+  for i, name in ipairs(names) do
+    local b = Look.Choice(box, name, width, function() onPick(name) end)
+    b:SetPoint("LEFT", x + (i - 1) * (width + 6), 0)
+    buttons[name] = b
   end
-  local label = Text(page)
-  label:SetPoint("RIGHT", first, "LEFT", -8, 0)
-  label:SetText("Inside a group, by")
+  box:SetSize(x + #names * (width + 6) - 6, 24)
+  return box, buttons
+end
+
+-- how the items inside a group get sorted: by what over the picture, and from which side under it. returns a function
+-- to refresh them
+local function SortChoices(page, left, right, below)
+  local order, orders = ButtonRow(page, "Inside a group, by", ns.SORT_BY, 76, ns.SetSortBy)
+  order:SetPoint("TOPRIGHT", page, "TOPLEFT", right, 0)
+  for by, b in pairs(orders) do Hint(b, by, "Click it again to turn it around.") end
+  local align, sides = ButtonRow(page, "Align", ns.ALIGN, 60, ns.SetAlign)
+  align:SetPoint("TOPLEFT", left, below)
+  for side, b in pairs(sides) do
+    b:SetMotionScriptsWhileDisabled(true)
+    Hint(b, "Align " .. side:lower(), ("Fills every group from the %s."):format(side:lower()))
+  end
   return function()
-    for by, b in pairs(buttons) do Look.Pick(b, by == ns.GuildSettings().sortBy) end
+    local guild = ns.GuildSettings()
+    for by, b in pairs(orders) do Look.PickOrder(b, by == guild.sortBy, ns.SortsUp()) end
+    for side, b in pairs(sides) do Look.Pick(b, side == guild.align) end
   end
 end
 
@@ -2019,7 +2076,6 @@ local function BuildSort(page)
   local title = Text(page, "label")
   title:SetPoint("LEFT", page, "TOPLEFT", left, -12)
   title:SetText("After sorting")
-  local ShowOrder = OrderButtons(page, right)
   local empty = Text(page, "off")
   empty:SetPoint("CENTER", page, "TOPLEFT", left + COLUMNS / 2 * CELL, below + ROWS / 2 * CELL)
   local status = Text(page)
@@ -2036,6 +2092,7 @@ local function BuildSort(page)
   reset:SetPoint("RIGHT", go, "LEFT", -6, 0)
   local painter, ShowLabels = Painter(page, cells, view), Labels(page, side, LABEL, view)
   local ShowPaint = PaintButtons(page, right, below - 4, view)
+  local ShowChoices = SortChoices(page, left, right, below - 4)
 
   local preview
   local function Draw(opened)
@@ -2058,11 +2115,18 @@ local function BuildSort(page)
       if button == "LeftButton" and not IsModifiedClick() and CanPaint(view.tab) then painter.Start(slot, cell) end
     end)
     cell:SetScript("OnClick", function(_, button)
-      if not cell.item then return end
-      if button == "RightButton" then
-        if CanPaint(view.tab) then ns.ToggleSpecial(cell.item.link) end
+      local link = cell.item and cell.item.link
+      if button == "RightButton" and view.brush then
+        view.brush = nil
+        GameTooltip:Hide()
+        ns.Refresh()
+      elseif button == "RightButton" then
+        if link and CanPaint(view.tab) then ns.ToggleSpecial(link) end
       elseif IsModifiedClick() then
-        HandleModifiedItemClick(ns.Label(cell.item.link))
+        if link then HandleModifiedItemClick(ns.Label(link)) end
+      elseif not view.brush and not ns.Sorting() and not (view.grab and view.grab.moved) then
+        view.brush = cell.kind
+        ns.Refresh()
       end
     end)
   end
@@ -2082,7 +2146,7 @@ local function BuildSort(page)
     ShowBankTabs(bankTabs, tab and tab.tab, About)
     Draw(opened)
     ShowPaint(preview ~= nil)
-    ShowOrder()
+    ShowChoices()
     reset:SetShown(ns.GuildSettings().sortOrder ~= nil)
     Enable(reset, not sorting)
     empty:SetText(nothing and (ns.AtBank() and "Loading the guild bank..." or "Open the guild bank to sort it.") or "")
@@ -2635,7 +2699,6 @@ end
 local function Create()
   size = nil
   window = Look.Window("SweatyGuildAccountantFrame", "Sweaty Guild Accountant", WIDTH, HEIGHT)
-  window:SetFrameStrata("HIGH")
   window:SetToplevel(true)
   window:SetClampedToScreen(true)
   window:SetMovable(true)
@@ -2701,6 +2764,7 @@ function ns.ShowTab(id, filter)
   current = id
   if window:IsShown() then Pin() end
   window:Show()
+  window:Raise()
   ns.Refresh(true)
 end
 
@@ -2708,6 +2772,10 @@ end
 local function Open(id, filter)
   if not (window and window:IsShown()) then bankTab = nil end
   ns.ShowTab(id, filter)
+end
+
+function ns.ToFront()
+  if window and window:IsShown() then window:Raise() end
 end
 
 -- on what you picked for this place in the settings

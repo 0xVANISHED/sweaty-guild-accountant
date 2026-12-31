@@ -99,7 +99,7 @@ local function AddMissed(info)
   local posted = left and math.min(time(), time() - (hours * HOUR - left)) or time()
   local guildMax, unsure = GuildShare(key, qty, posted)
   ns.AddAuction({ id = info.auctionID, key = key, link = link, name = name, qty = qty,
-    unit = pricesAreTotals and price / qty or price, deposit = math.floor(ns.VendorPrice(link) * qty * hours * 0.025),
+    unit = pricesAreTotals and price / qty or price, deposit = math.floor(ns.BasePrice(link) * qty * hours * 0.025),
     duration = hours * HOUR, t = posted, guildMax = guildMax, guess = true, unsure = unsure })
 
   local whose = "Added to your own ledger."

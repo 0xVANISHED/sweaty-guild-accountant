@@ -13,7 +13,9 @@ Enum = { ItemClass = { Consumable = 0, Container = 1, Weapon = 2, Gem = 3, Armor
   PlayerInteractionType = { GuildBanker = 10, Auctioneer = 21 },
   ItemCommodityStatus = { Unknown = 0, Item = 1, Commodity = 2 }, AuctionStatus = { Active = 0, Sold = 1 },
   AuctionHouseSortOrder = { Price = 0, Buyout = 4 },
-    AuctionHouseNotification = { AuctionSold = 4, AuctionExpired = 5 } }
+    AuctionHouseNotification = { AuctionSold = 4, AuctionExpired = 5 },
+  TooltipDataLineType = { None = 0, SellPrice = 11, ItemName = 22 } }
+RETRIEVING_ITEM_INFO = "Retrieving item information"
 hooksecurefunc = function(t, name, fn)
   if type(t) == "string" then t, name, fn = _G, t, name end
   local old = t[name]
@@ -23,9 +25,9 @@ end
 local NOTHING = {}
 for name in ([[AddDoubleLine AddLine ClearAllPoints ClearFocus EnableMouse GetFont GetTextColor HighlightText IsMouseOver
   RegisterForClicks RegisterForDrag SetAllPoints SetAutoFocus SetBackdrop SetClampRectInsets SetClampedToScreen
-  SetDesaturated SetFocus SetFont SetFontObject SetFrameLevel SetFrameStrata SetHighlightTexture SetHitRectInsets
-  SetCursorPosition SetHyperlink SetMaxLetters SetOrientation SetSpacing SetThumbTexture SetMotionScriptsWhileDisabled SetMovable SetMultiLine SetNormalTexture
-  SetNumeric SetOwner SetScrollChild SetTextColor SetToplevel SetVertexColor SetWordWrap]]):gmatch("%a+") do
+  SetDesaturated SetFocus SetFont SetFontObject SetFrameLevel SetHighlightTexture SetHitRectInsets
+  SetCursorPosition SetHyperlink SetMaxLetters SetOrientation SetSpacing SetThumbTexture SetMotionScriptsWhileDisabled SetMouseMotionEnabled SetMovable SetMultiLine SetNormalTexture
+  SetNumeric SetOwner SetScrollChild SetTextColor SetVertexColor SetWordWrap]]):gmatch("%a+") do
   NOTHING[name] = function() end
 end
 
@@ -54,6 +56,9 @@ local function Widget(kind)
   end
   function m:SetPassword() error("this crashes the real game") end
   function m:GetFrameLevel() return 1 end
+  function m:SetFrameStrata(strata) self.strata = strata end
+  function m:SetToplevel(on) self.toplevel = on end
+  function m:Raise() W.front = self end
   function m:GetEffectiveScale() return 1 end
   function m:GetLeft() return 0 end
   function m:GetTop() return 0 end
@@ -81,6 +86,7 @@ local function Widget(kind)
     if v ~= self.value then self.value = v self.scripts.OnValueChanged(self, v) end
   end
   function m:SetAlpha(a) self.alpha = a end
+  function m:SetMouseClickEnabled(on) self.clickable = on end
   function m:SetTexCoord(...) self.coords = { ... } end
   function m:SetColorTexture(...)
     for i = 1, 4 do local c = select(i, ...) assert(type(c) == "number" or i == 4 and c == nil, "not a color") end
@@ -92,6 +98,8 @@ local function Widget(kind)
   function m:SetShown(v) self.shown = v and true or false end
   function m:IsShown() return self.shown end
   function m:SetEnabled(v) self.enabled = v and true or false end
+  function m:LockHighlight() self.lit = true end
+  function m:UnlockHighlight() self.lit = false end
   function m:SetChecked(v) self.checked = v and true or false end
   function m:GetChecked() return self.checked end
   function m:GetNumber() return tonumber(self.text) or 0 end
@@ -153,6 +161,7 @@ function W.Advance(seconds)
   W.now = stop
 end
 function W.Fire(event, ...)
+  W.House(event, ...)
   for _, w in ipairs(W.events[event] or {}) do w.scripts.OnEvent(w, event, ...) end
 end
 
@@ -173,7 +182,8 @@ GetPlayerInfoByGUID = function() end
 IsPlayerInGuildFromGUID = function(id) for _, r in ipairs(W.roster) do if r[4] == id then return true end end return false end
 C_GuildInfo = { GuildRoster = function() end }
 
--- items: W.items[id] = { name, quality, minLevel, stack, vendor, class, sub, itemLevel, slot, bind }
+-- items: W.items[id] = { name, quality, minLevel, stack, vendor, class, sub, itemLevel, slot, bind }.
+-- refused = vendors won't take it, whatever its price says
 W.items = {}
 -- by = the ID of who crafted it
 function W.Link(id, by)
@@ -206,9 +216,19 @@ C_Item = {
   end,
   GetItemQualityColor = function(q) return q / 5, 1, 1, "ffffffff" end,
   DoesItemExist = function(l) return W.bags[l.slot] ~= nil end,
+  LockItem = function(l) W.bags[l.slot].locked = true end,
+  UnlockItem = function(l) W.bags[l.slot].locked = nil end,
   GetItemLink = function(l) return W.Link(W.bags[l.slot].id) end,
   GetItemID = function(l) return W.bags[l.slot].id end,
 }
+-- there's a sell price in it when vendors take it, and nothing useful while the item is loading
+C_TooltipInfo = { GetHyperlink = function(link)
+  local i = Item(link)
+  if not i or i.loading then return { lines = { { type = 0, leftText = RETRIEVING_ITEM_INFO } } } end
+  local lines = { { type = 22, leftText = i[1] } }
+  if i[5] > 0 and not i.refused then lines[2] = { type = 11, price = i[5] } end
+  return { lines = lines }
+end }
 -- your own bank: W.ownTabs = { [6] = { [slot] = item } }, tabs are bags with 10 slots. the game only shows what's in
 -- them while you're there
 W.ownOpen = false
@@ -259,6 +279,7 @@ W.buyback = {}
 function W.SellSlot(slot, n)
   if W.merchantRefuses then return end
   local s = W.bags[slot]
+  if W.items[s.id].refused then return end
   C_Timer.After(0.2, function()
     n = n or s.qty
     table.insert(W.buyback, { id = s.id, qty = n })
@@ -491,8 +512,13 @@ local function Post(l, qty, unit, commodity)
     s.qty = s.qty - qty
     if s.qty <= 0 then W.bags[l.slot] = nil end
   end
+  local several = not commodity and qty > 1 and AuctionHouseFrame.page == "ItemSellFrame"
+  if several then AuctionHouseMultisellProgressFrame:Show() end
   for i = 1, commodity and 1 or qty do
-    C_Timer.After(0.1 * i, function() Created(s.id, commodity and qty or 1, unit) end)
+    C_Timer.After(0.1 * i, function()
+      Created(s.id, commodity and qty or 1, unit)
+      if several then W.Fire("AUCTION_MULTISELL_UPDATE", i, qty) end
+    end)
   end
 end
 local function Warn() W.StaticWarn = true W.Fire("AUCTION_HOUSE_POST_WARNING") return true end
@@ -545,6 +571,56 @@ C_AuctionHouse = {
     C_Timer.After(0.1, function() W.Fire("AUCTION_CANCELED", id) end)
   end,
 }
+
+-- the game's own auction house window, as far as its Sell page goes
+AuctionHouseMultisellProgressFrame = Widget("Frame")
+AuctionHouseFrame = Widget("Frame")
+for _, name in ipairs({ "ItemSellFrame", "CommoditiesSellFrame" }) do
+  local page = Widget("Frame")
+  function page:GetItem() return self.item end
+  AuctionHouseFrame[name] = page
+end
+function AuctionHouseFrame:ClearPostItem()
+  for _, name in ipairs({ "ItemSellFrame", "CommoditiesSellFrame" }) do
+    local item = self[name].item
+    if item and C_Item.DoesItemExist(item) then C_Item.UnlockItem(item) end
+    self[name].item = nil
+  end
+end
+function AuctionHouseFrame:SetPostItem(item)
+  if not C_AuctionHouse.IsSellItemValid(item) or AuctionHouseMultisellProgressFrame:IsShown() then return end
+  self:ClearPostItem()
+  local stacks = C_AuctionHouse.GetItemCommodityStatus(item) == 2
+  self.page = stacks and "CommoditiesSellFrame" or "ItemSellFrame"
+  self.displayMode, self[self.page].item = self.page, item
+  C_Item.LockItem(item)
+  C_AuctionHouse[stacks and "SendSearchQuery" or "SendSellSearchQuery"](C_AuctionHouse.GetItemKeyFromItem(item))
+end
+-- what that window does before the addon hears of it
+function W.House(event, a, b)
+  local house = AuctionHouseFrame
+  local sword = house.ItemSellFrame.item
+  if event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" and a == 21 then
+    house:Show()
+  elseif event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" and a == 21 then
+    house:Hide()
+    for _, f in ipairs(W.frames) do if f.parent == house and f.scripts.OnHide then f.scripts.OnHide(f) end end
+    W.leftOnPage = house.ItemSellFrame.item or house.CommoditiesSellFrame.item
+    house:ClearPostItem()
+  elseif event == "ITEM_SEARCH_RESULTS_UPDATED" then
+    assert(not sword or C_Item.DoesItemExist(sword), "the Sell page calls an empty slot an error")
+  elseif event == "AUCTION_MULTISELL_UPDATE" and a == b then
+    AuctionHouseMultisellProgressFrame:Hide()
+    house:ClearPostItem()
+  end
+end
+function W.ResetHouse()
+  AuctionHouseMultisellProgressFrame:Hide()
+  AuctionHouseFrame:Hide()
+  AuctionHouseFrame.ItemSellFrame.item, AuctionHouseFrame.CommoditiesSellFrame.item = nil, nil
+  AuctionHouseFrame.page, AuctionHouseFrame.displayMode = nil, nil
+end
+W.ResetHouse()
 
 -- mail. newest first, like the game
 AUCTION_EXPIRED_MAIL_SUBJECT, AUCTION_REMOVED_MAIL_SUBJECT = "Auction expired: %s", "Auction cancelled: %s"

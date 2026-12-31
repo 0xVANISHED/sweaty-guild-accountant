@@ -358,19 +358,20 @@ function ns.NormalPrice(link)
   return normal and market and market.price and math.min(normal, market.price) or ns.VendorAsks(key)
 end
 
--- what one realistically brings, and why. nobody pays more than the cheapest one that's up, and not much more than it
--- usually goes for either. the usual price can be from a cheap week, so TSM's average of real sales counts too
+-- what one realistically brings, why, and the most it goes for. nobody pays more than the cheapest one that's up, and
+-- not much more than it usually goes for either. the usual price can be from a cheap week, so TSM's average of real
+-- sales counts too
 local function Realistic(key, now, from, usual)
   local sales = key and key:find("^%d+$") and TSM("DBRegionSaleAvg", key)
   if not sales or ns.VendorBait(key, sales) then sales = nil end
-  if not now then return usual or sales, "What it usually goes for." end
   local goes, says = usual, "usually goes for this"
   if (sales or 0) > (usual or 0) then goes, says = sales, "sells for this on average (TSM)" end
-  if not goes or now <= goes then return now, ("The cheapest one that's up (%s)."):format(from) end
-  return goes, ("The cheapest one is up for %s, but it %s."):format(ns.Coins(now), says)
+  if not now then return usual or sales, "What it usually goes for.", goes end
+  if not goes or now <= goes then return now, ("The cheapest one that's up (%s)."):format(from), goes end
+  return goes, ("The cheapest one is up for %s, but it %s."):format(ns.Coins(now), says), goes
 end
 
--- all of it per unit. real is what counts everywhere, except for the price you post at. usual needs a few days of
+-- all of it per unit. real is what counts everywhere, and goes is the most it can be. usual needs a few days of
 -- history, normal is only good for a warning. bait = see ns.VendorBait
 function ns.Worth(link)
   local key = ns.ItemKey(link)
@@ -381,11 +382,12 @@ function ns.Worth(link)
     return { vendorOnly = true, bait = bait, from = from, normal = asks, days = 0, vendor = ns.VendorPrice(link) }
   end
   local normal, days = ns.PriceUsual(link)
-  local usual, real, why = days >= MIN_DAYS and normal or nil, nil, nil
-  if not bait then real, why = Realistic(key, now, from, usual) end
+  local usual, real, why, goes = days >= MIN_DAYS and normal or nil, nil, nil, nil
+  if not bait then real, why, goes = Realistic(key, now, from, usual) end
   return {
     now = now, bait = bait, from = from, usual = usual, normal = normal or asks, days = days,
-    real = real, why = why, afterCut = real and math.floor(real * (1 - ns.Cut())), vendor = ns.VendorPrice(link),
+    real = real, why = why, goes = goes, afterCut = real and math.floor(real * (1 - ns.Cut())),
+    vendor = ns.VendorPrice(link),
   }
 end
 
@@ -648,12 +650,13 @@ local COMMON = { Agility = true, Intellect = true, Protection = true, Spirit = t
 
 -- why it goes to a vendor whatever others ask for it, or nil
 function ns.VendorOnly(link)
-  local name, _, quality, level, _, _, _, _, _, _, vendor, class, sub = C_Item.GetItemInfo(link)
-  if not quality or Useful(name, class) or ns.IsSpecial(link) or ns.Fill(link) then return nil end
+  local name, _, quality, level, _, _, _, _, _, _, _, class, sub = C_Item.GetItemInfo(link)
+  if not quality or ns.VendorPrice(link) == 0 then return nil end
+  if Useful(name, class) or ns.IsSpecial(link) or ns.Fill(link) then return nil end
   -- a lockbox counts as junk for the game, but it has something in it
   local junk = class == C.Miscellaneous and sub == 0 and quality < 3 and not name:find("ockbox")
   if junk or quality == 0 then return "Junk, for a vendor" end
-  if (vendor or 0) == 0 or quality > 2 or IsRaidRecipe(quality, level, class, sub) then return nil end
+  if quality > 2 or IsRaidRecipe(quality, level, class, sub) then return nil end
   if ns.VendorAsks(ns.ItemKey(link)) then return "Vendors sell it too" end
   if class == C.Consumable and COMMON[name:match("^Scroll of (%a+)")] then return "Common, for a vendor" end
 end
@@ -805,15 +808,15 @@ end
 
 -- does a vendor pay more? by the last look at the auction house, or by the price we have
 local function ForVendor(key, worth)
-  return worth.vendorOnly or ns.VendorPaysMore(key)
-    or worth.afterCut and worth.vendor > 0 and worth.vendor >= worth.afterCut
+  return worth.vendor > 0 and (worth.vendorOnly or ns.VendorPaysMore(key)
+    or worth.afterCut and worth.vendor >= worth.afterCut)
 end
 
 -- what to do with an item: { key, worth, mats = see ns.Materials, raid = the guild needs it, less = see Judge in
 -- UI.lua }
 function ns.Advice(item)
   local worth = item.worth
-  if item.raid then return ns.RESERVED end
+  if item.raid then return "Reserve it" end
   if ForMaterials(item) then return item.mats.keep and "DE" or "DE + Sell" end
   if item.bound then return nil end -- could be a key or what you wear, so that's up to you
   if ForVendor(item.key, worth) then return "Vendor it!" end
@@ -1033,6 +1036,13 @@ function ns.Beat(price)
   return math.max(1, math.floor(unit))
 end
 
+-- the same, but not more than it goes for: the realistic price. that's for your faction's auction house, so at the
+-- neutral one it's only the price to beat
+function ns.PostPrice(link, price, neutral)
+  local unit, goes = ns.Beat(price), not neutral and ns.Worth(link).goes
+  return goes and goes < unit and goes or unit
+end
+
 -- the next one above yours, or your own price if we don't know
 local function NextPrice(a)
   local seen = LastSeen(a.key, a.neutral)
@@ -1047,7 +1057,8 @@ end
 -- fine. vendor = what a vendor pays, or the materials if they bring more: then apart is true
 function ns.RelistAdvice(a, qty, cheaper, odds)
   local function Net(unit) return math.floor(unit * qty * (1 - ns.Cut(a.neutral))) end
-  local price = cheaper and ns.Beat(cheaper.price) or a.newer and ns.Beat(a.unit) or NextPrice(a)
+  local price = cheaper and ns.PostPrice(a.link, cheaper.price, a.neutral) or a.newer and ns.Beat(a.unit)
+    or NextPrice(a)
   local net, own, vendor, mats = Net(price), Net(a.unit), ns.VendorPrice(a.link) * qty, ns.Materials(a.link)
   local apart = mats and mats.value * qty > vendor
   if apart then vendor = mats.value * qty end
@@ -1078,8 +1089,8 @@ local GUESS_STACK, GUESS_OTHER = 4, 24 -- hours to sell, until we know
 
 -- faction houses ask 2.5% of the vendor price per hour as a deposit, neutral ones five times that.
 -- nil when it's too little to tell
-function ns.IsNeutralDeposit(deposit, vendor, qty, hours)
-  local faction = vendor * qty * hours * 0.025
+function ns.IsNeutralDeposit(deposit, base, qty, hours)
+  local faction = base * qty * hours * 0.025
   if faction < 2 or deposit <= 0 then return nil end
   return deposit > faction * 2.5
 end
@@ -1137,20 +1148,21 @@ function ns.BestTime(key, commodity, neutral, deposits, net, units)
   return best, why, times
 end
 
--- listing qty of it for the best time: what a sale brings, the deposit, and { chance, lost } like above
-local function Listing(key, commodity, neutral, price, qty, vendor)
+-- listing qty of it for the best time: what a sale brings, the deposit, and { chance, lost } like above. base = see
+-- ns.BasePrice
+local function Listing(key, commodity, neutral, price, qty, base)
   local deposits = {}
-  for i, h in ipairs(ns.TIMES) do deposits[i] = math.max(1, vendor * qty * h * 0.025 * (neutral and 5 or 1)) end
+  for i, h in ipairs(ns.TIMES) do deposits[i] = math.max(1, base * qty * h * 0.025 * (neutral and 5 or 1)) end
   local net = price * qty * (1 - ns.Cut(neutral))
   local best, _, times = ns.BestTime(key, commodity, neutral, deposits, net, qty)
   return net, deposits[best], times[best]
 end
 
 -- what qty of it should bring at one kind of house by Blizzard's data, minus the likely lost deposits
-local function Expected(key, neutral, qty, vendor)
+local function Expected(key, neutral, qty, base)
   local market = ns.Market(key, neutral)
   if not market or not market.price or ns.VendorBait(key, market.price) then return nil end
-  local net, _, odds = Listing(key, false, neutral, market.price, qty, vendor)
+  local net, _, odds = Listing(key, false, neutral, market.price, qty, base)
   return net - odds.lost, market
 end
 
@@ -1163,7 +1175,8 @@ local function Likely(item)
   if item.advice == "DE + Sell" then return item.mats.value * qty end
   local vendor = worth.vendor * qty
   if item.advice ~= "Vendor it!" and (worth.afterCut or 0) > worth.vendor then
-    local net, deposit, odds = Listing(item.key, ns.Stackable(item.link), false, worth.real, qty, worth.vendor)
+    local net, deposit, odds = Listing(item.key, ns.Stackable(item.link), false, worth.real, qty,
+      ns.BasePrice(item.link))
     local likely = odds.chance * net + (1 - odds.chance) * (vendor - deposit)
     local known = Speed(item.key, false) or HoursToSell(item.key, false)
     if likely > vendor then return likely, known and odds.chance end
@@ -1200,9 +1213,9 @@ end
 local function WorthTheTrip(there, here) return there >= here * 1.1 and there - here >= 10000 end
 
 -- for the tooltips, wherever you are
-function ns.BetterAtNeutral(key, qty, vendor)
-  local here = Expected(key, false, qty, vendor)
-  local there, market = Expected(key, true, qty, vendor)
+function ns.BetterAtNeutral(key, qty, base)
+  local here = Expected(key, false, qty, base)
+  local there, market = Expected(key, true, qty, base)
   if here and there and SellsDaily(market) and WorthTheTrip(there, here) then
     return ("Neutral auction house: about %s more, %s sell per day."):format(
       ns.Coins(there - here), Units(market.perDay))
@@ -1211,9 +1224,9 @@ end
 
 -- at an auction house: would the other kind pay more? here = what it brings here, without lost, the
 -- likely lost deposit
-function ns.OtherHouse(key, qty, neutral, here, lost, vendor)
+function ns.OtherHouse(key, qty, neutral, here, lost, base)
   if neutral == nil then return nil end
-  local there, market = Expected(key, not neutral, qty, vendor)
+  local there, market = Expected(key, not neutral, qty, base)
   local proven = there and SellsDaily(market)
   if not there then
     local seen = LastSeen(key, not neutral)

@@ -105,8 +105,40 @@ function Look.Choice(parent, text, width, onClick, isTab)
   return b
 end
 
+-- the arrow next to what something is sorted by. arrow.Turn(up, r, g, b), up = nil for no arrow
+local function Arrow(parent)
+  local arrow = parent:CreateTexture(nil, "ARTWORK")
+  arrow:SetTexture("Interface\\Buttons\\UI-SortArrow")
+  arrow:SetSize(9, 8)
+  arrow:SetDesaturated(D ~= nil)
+  function arrow.Turn(up, r, g, b)
+    arrow:SetShown(up ~= nil)
+    if up == nil then return end
+    if D then arrow:SetVertexColor(math.min(1, r * 1.4), math.min(1, g * 1.4), math.min(1, b * 1.4)) end -- it's gray
+    arrow:SetTexCoord(0, 0.5625, up and 1 or 0, up and 0 or 1)
+  end
+  return arrow
+end
+
 function Look.Pick(b, on)
   if b.Pick then b.Pick(on, true) elseif b.SetOn then b.SetOn(on) else b:SetEnabled(not on) end
+end
+
+-- the same for one you can click again to turn it around. up = where its arrow points
+function Look.PickOrder(b, on, up)
+  b.arrow = b.arrow or Arrow(b)
+  b.arrow:SetPoint("LEFT", b, "CENTER", b:GetTextWidth() / 2 + 3, 0)
+  local ink = 1
+  if D then
+    b.SetOn(on)
+    local red, green, blue = D.Accent()
+    if red * 0.3 + green * 0.59 + blue * 0.11 > 0.55 then ink = 0.08 end -- dark on a light accent, like the words
+  elseif on then
+    b:LockHighlight()
+  else
+    b:UnlockHighlight()
+  end
+  if on then b.arrow.Turn(up, ink, ink, ink) else b.arrow.Turn(nil) end
 end
 
 function Look.Check(parent, onToggle)
@@ -258,10 +290,7 @@ function Look.Header(parent, title, side)
   label:SetAllPoints()
   label:SetJustifyH(side)
   label:SetText(title)
-  local arrow = header:CreateTexture(nil, "ARTWORK")
-  arrow:SetTexture("Interface\\Buttons\\UI-SortArrow")
-  arrow:SetSize(9, 8)
-  arrow:SetDesaturated(D ~= nil)
+  local arrow = Arrow(header)
   local plain = { label:GetTextColor() }
 
   function header.Mark(by, nth)
@@ -270,10 +299,8 @@ function Look.Header(parent, title, side)
     label:SetTextColor(r, g, b)
     number:SetTextColor(r, g, b)
     number:SetText(nth or "")
-    arrow:SetShown(by ~= nil)
-    if not by then return end
-    if D then arrow:SetVertexColor(math.min(1, r * 1.4), math.min(1, g * 1.4), math.min(1, b * 1.4)) end -- it's gray
-    arrow:SetTexCoord(0, 0.5625, by.up and 1 or 0, by.up and 0 or 1)
+    if not by then arrow.Turn(nil) return end
+    arrow.Turn(by.up or false, r, g, b)
     local wide = label:GetUnboundedStringWidth()
     if side == "LEFT" then
       arrow:SetPoint("LEFT", wide + 3, 0)

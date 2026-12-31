@@ -88,23 +88,25 @@ From source: copy `SweatyGuildAccountant` and `SweatyGuildAccountant_Data` into 
 3. Open your mail. Sales are booked by themselves.
 4. Open the guild bank. **Ledger > Pay the homies**. If the guild owes you, it's **Gimmie ma money**.
 
-**Sort bank** tidies up one bank tab. Pick it, check how it will look, click **Sort this tab**. Every kind of item gets its own columns: potions, recipes, trade goods and so on. Quest items, raid drops and keys get their own spot on the far right. All of it goes to the right, so new deposits land on the left. Drag the labels to change their order, hover an item to see its group. Right-click an item to move it in or out of the quest and raid group. Inside a group it goes by value, rarity or type. Half stacks get joined. The game limits how fast things move in the guild bank, so a messy tab takes a bit. Sorting never shows up in the ledger.
+**Sort bank** tidies up one bank tab. Pick it, check how it will look, click **Sort this tab**. Every kind of item gets its own columns: potions, recipes, trade goods and so on. Quest items, raid drops and keys get their own spot on the far right, writs and waylaid crates the one next to it. All of it goes to the right, so new deposits land on the left. **Align** is for inside a group: it fills up from the left, the right, the top or the bottom, and the groups stay where they are. Drag the labels to change their order, hover an item to see its group, click it to pick that group. With nothing picked, right-click an item to move it in or out of the quest and raid group. Inside a group it goes by type, value or rarity. Click the same one again to turn it around. Half stacks get joined. The game limits how fast things move in the guild bank, so a messy tab takes a bit. Sorting never shows up in the ledger.
 
-Want something in a fixed spot? Pick a label next to the picture and paint squares with it. That type fills them first, the rest goes where there's room. Click the label again to let go of it, then drag a color to move all of it. **Auto-assign** paints the whole tab for you, **Reset** clears it, **Undo** takes back the last step. Each tab has its own paint. Locked and protected tabs only show a preview.
+Want something in a fixed spot? Pick a label next to the picture, or click an item of that type, and paint squares with it. That type fills them first, the rest goes where there's room. Right-click a square or click the label again to let go of it, then drag a color to move all of it. **Auto-assign** paints the whole tab for you, **Reset** clears it, **Undo** takes back the last step. Each tab has its own paint. Locked and protected tabs only show a preview.
 
 **Reserved** squares are for what the guild keeps: never sold, never sorted, and taking something out of one by hand doesn't put it on **Selling**. What was in a square before you reserved it still gets sorted out. New deposits fill up from the left, so the right side works best.
 
-**Guild bank** shows what's in the bank and what it's worth. The bank tabs hang on the right side of the window, also the ones you can't take from. It opens on the first one you can sell from, so not on a protected or locked one. The one you pick counts for **Sort bank** too, until you close the window. **All** has everything. What's gray there is only to look at: protected, reserved or locked for your rank. **Reserved** in red means the guild keeps it, so there's no button to sell it. **Auction house** is what the whole row realistically brings there, after the cut. Hover a row for the price of one, and where that's from. **Vendor** also says how much less that is. Click it to sort by that. **Advice** says what to do with it. **Vendor it!** pays the same or more than an auction. **Vendor...?** is a close call: nearly as much, right away. **DE + Sell** means disenchant it, the materials bring more than that. **DE** too, but the guild needs those, so keep them. Hover for what you get and what it's worth. **In bank** is how long the oldest one has been in there. Click it for what's been collecting dust the longest. Taking something out and putting it back doesn't count. `2+ days` means at least that long: it's older than the bank's log, or the game dropped the line before you came by.
+**Guild bank** shows what's in the bank and what it's worth. The bank tabs hang on the right side of the window, also the ones you can't take from. It opens on the first one you can sell from, so not on a protected or locked one. The one you pick counts for **Sort bank** too, until you close the window. **All** has everything. What's gray there is only to look at. It says **Reserved** in red, because it's on a reserved square, or in a tab that's protected or locked for your rank. **Auction house** is what the whole row realistically brings there, after the cut. Hover a row for the price of one, and where that's from. **Vendor** also says how much less that is. Click it to sort by that. **Advice** says what to do with it. **Reserve it** means the guild needs it, so better keep it. You can still sell it. **Vendor it!** pays the same or more than an auction. **Vendor...?** is a close call: nearly as much, right away. **DE + Sell** means disenchant it, the materials bring more than that. **DE** too, but the guild needs those, so keep them. Hover for what you get and what it's worth. **In bank** is how long the oldest one has been in there. Click it for what's been collecting dust the longest. Taking something out and putting it back doesn't count. `2+ days` means at least that long: it's older than the bank's log, or the game dropped the line before you came by.
 
 **Report** is a **Receipt** or a **Leaderboard**, for today, the last few days or all time. The leaderboard ranks everybody by all they gave, and then for each way to help: gold, items that sold, and items that didn't, at least not yet. For all time it also says who's hot this week, once the bank's log is two weeks old.
 
 **Format for Discord** is ready to paste in a channel. **Format for Sheets** goes straight into Google Sheets or Excel, **Format CSV** is the same with commas. For a receipt those two have the ledger rows behind it, so **All time** is the whole ledger. On the right you see how it comes out.
 
-Click a column's title to sort by it, again to turn it around, a third time to go back to how it was. Names start at A, numbers with the most. Shift-click more titles to sort by those too. **Advice**, **Donor**, **Status** and **What** group things: they always count first, and the rest sorts what's in a group. So shift-click **Advice** on **Guild bank**, and you get the most expensive ones of each advice on top. The numbers next to the arrows say which one counts first.
+**Who** on **Ledger** says who sold it, paid it or took it. That's also what others took out of the guild bank and didn't put back, it's under **Taken**. **Unknown** means it was gone when you came back, and the bank's log didn't say who took it. The receipt has who did the selling.
+
+Sorting works the same on every page. The most expensive is on top, on **Ledger** the newest, and on **Best to sell** the best. **Sold** goes by status: gold on the way, owed to the guild, paid. Click a column's title to sort by it, again to turn it around, a third time to go back to how it was. It stays like that when you pick another filter. What's the same in a column keeps the page's own order, so click **Advice** on **Guild bank**, and you get the most expensive ones of each advice on top. Names start at A, numbers with the most. Shift-click more titles to sort by those too, the numbers next to the arrows say which one counts first. **Advice**, **Donor**, **Status**, **What** and **Who** group things: they always count first, and the rest sorts what's in a group.
 
 Away from the bank, **Guild bank** and **Sort bank** show the last known inventory, with an orange banner on top. Open the guild bank to update it.
 
-**Selling** opens on what's still to sell, with the same **Auction house**, **Vendor** and **Advice** as the guild bank. **Status** says where it is: in your bags, in your own bank, or probably in the mail. Time left and sell chance are under **Listed**. **Profit** is there once something lost a deposit: what's left after the cut and every deposit it lost so far. **Auction it** on a row shows you the price before you post it, **Vendor it** sells it to a vendor.
+**Selling** opens on what's still to sell, with the same **Auction house**, **Vendor** and **Advice** as the guild bank. **Status** says where it is: in your bags, in your own bank, or probably in the mail. Time left and sell chance are under **Listed**. **Profit** is there once something lost a deposit: what's left after the cut and every deposit it lost so far. **Auction it** on a row shows you the price before you post it, **Vendor it** sells it to a vendor. While you're listing, the auction house's own **Sell** page shows the same item, so you see what else is up. That's only to look at: its price box is the game's, so post from ours.
 
 Undercut auctions say by how much, in color:
 
@@ -157,7 +159,7 @@ The window opens by itself at the guild bank and the auction house. Under **Auto
 
 Things we just decided. Levels are for a max level of 60. (s) = you can change it in the settings.
 
-What the guild keeps. It says **Reserved**, has no button to sell it, and is never in **Best to sell**. You can still take it out by hand:
+What the guild should keep. It says **Reserve it** and is never in **Best to sell**:
 
 - what raiders use: flasks, free action potions, mongoose, wizard oil, raid food and so on. the list is in `Prices.lua`, in english
 - the hard to get stuff that goes into those: black lotus, blackmouth oil, arcanite. not cloth, leather, common bars or stone
@@ -172,6 +174,7 @@ What goes to a vendor (**Vendor it!**), whatever it says at the auction house:
 - anything a vendor sells for gold: food, drinks, dye, thread, recipes. Auctionator learns it from the vendors you visit, so it takes that addon. limited stock and blue or better don't count
 - scrolls of agility, intellect, protection, spirit, stamina and strength. everybody has those
 - raid and quest stuff stays, also when a vendor sells it, like the free action potion recipe
+- vendors won't take it, like craftsman's writs? then never, and the vendor column is empty. some of those have a vendor price in the game's data, but the game's own tooltip doesn't show one, so that's what we go by
 - everything else goes where it makes more, cooked food and potions too: a vendor, or an auction after the cut and the deposits it will likely lose
 - a vendor pays up to 20% (s) less than an auction after the cut? then it says **Vendor...?**. one lost deposit can eat that
 
@@ -182,7 +185,7 @@ What to disenchant:
 - **DE** is when at least half of the time you get something the guild keeps (see above): dream dust, illusion dust, greater eternal essence, brilliant shards, nexus crystals. the rest is **DE + Sell**
 - on **My bank** and for your own stuff it's always **DE + Sell**
 - what it gives goes by item level, with the chances of the original game. green weapons of 21 to 30 give greater magic essence in Forever, not astral. blues up to 20 give something else too, so we don't say anything there
-- gear for raiders stays **Reserved**. crafted wands can't be disenchanted
+- gear for raiders still says **Reserve it**. crafted wands can't be disenchanted
 - it only says so. no enchanter around? turn it off (s)
 
 What's best to sell:
@@ -194,12 +197,12 @@ What's best to sell:
 - the usual price is the median of the last 14 days, and needs 3 of them. until then it's TSM's, if you have it: the lower one of its market value and its historical price. 30% below that: wait
 - crates and writs that are cheap to fill go up, expensive ones go down
 - **DE + Sell** counts for what the materials bring. **DE** isn't in there, that's to keep
-- on **My bank** only the money counts, not what the guild could use, and nothing is **Reserved**
+- on **My bank** only the money counts, not what the guild could use, and nothing says **Reserve it**
 
 Prices, bait and undercuts:
 
 - one realistic price, everywhere: the cheapest one that's up, unless that's more than it usually goes for. then it's the usual price, or TSM's average of real sales if that's higher. nobody has it up? then it's the usual one
-- that's only what we expect to get. what you post it for goes by the lowest price that's up
+- **Auction it** fills in that same price each, before the cut. it checks the live price first, so it goes down when somebody is cheaper. at the neutral auction house it only goes by the lowest price there
 - the cheapest one is the first one of these that you have:
   1. your own search from the last hour
   2. today's Auctionator scan

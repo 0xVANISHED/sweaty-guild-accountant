@@ -65,14 +65,15 @@ local function BigMoney(copper)
 end
 
 -- add rows up per item, highest amount first. returns the list and the total
--- field = which amount: "gross" is what the buyer paid, "net" is after the cut
-local function PerItem(rows, field)
+-- field = which amount: "gross" is what the buyer paid, "net" is after the cut. Name(row) = add up by that instead
+local function PerItem(rows, field, Name)
   local byName, list, total = {}, {}, 0
   for _, r in ipairs(rows) do
-    local item = byName[r.name]
+    local name = Name and Name(r) or r.name
+    local item = byName[name]
     if not item then
-      item = { name = r.name, qty = 0, amount = 0 }
-      byName[r.name] = item
+      item = { name = name, qty = 0, amount = 0 }
+      byName[name] = item
       list[#list + 1] = item
     end
     item.qty, item.amount, total = item.qty + r.qty, item.amount + r[field], total + r[field]
@@ -86,12 +87,12 @@ end
 
 local function IsSale(r) return r.type == "Sale" or r.type == "Vendored" end
 
-local function ItemsSold(side, books, since)
+local function Sales(side, books, since)
   local rows = {}
   for _, r in ipairs(ns.db.journal) do
     if ns.InBooks(r, side, books) and IsSale(r) and not r.struck and r.t >= since then rows[#rows + 1] = r end
   end
-  return (PerItem(rows, "gross"))
+  return rows
 end
 
 -- what each donor's items made for the guild, after cuts and lost deposits. adds up to the guild's profit:
@@ -183,15 +184,15 @@ end
 local function Item(item) return ("%3d %s"):format(item.qty, item.name) end
 local function Donor(d) return "* " .. (d.name == UNKNOWN and "no idea who" or d.name) end
 
-local function NotCounted(report, most)
+local function InTransit(report, most)
   Rule("-")
-  Center("NOT COUNTED YET")
+  Center("IN TRANSIT (AH)")
   if #report.listed > 0 then
     Sides("QTY ITEM", "AMOUNT")
     List(report.listed, most.listed, Item)
-    Line("    if it all sells", report.listedTotal)
+    Line("if it all sells", report.listedTotal)
   end
-  if report.inTheMail > 0 then Line("    sold, in the mail", report.inTheMail) end
+  if report.inTheMail > 0 then Line("sold, in the mail", report.inTheMail) end
 end
 
 local function InTheBank(report)
@@ -229,7 +230,7 @@ local function Total(report)
   end
 end
 
--- most = how many { items, listed, donors } to show
+-- most = how many { items, listed, donors, sellers } to show
 local function Receipt(report, most)
   out = { "```" }
   Center("SWEATY GUILD ACCOUNTANT")
@@ -244,12 +245,17 @@ local function Receipt(report, most)
     Sides("QTY ITEM", "AMOUNT")
     List(report.items, most.items, Item)
   end
-  if report.inTheMail > 0 or #report.listed > 0 then NotCounted(report, most) end
+  if report.inTheMail > 0 or #report.listed > 0 then InTransit(report, most) end
   if #report.bank > 0 then InTheBank(report) end
   if report.thanks then
     Rule("-")
     Center("BIG UPS TO")
     List(report.donors, most.donors, Donor)
+  end
+  if #report.sellers > 0 then
+    Rule("-")
+    Center("WHO DID THE SELLING")
+    List(report.sellers, most.sellers, Item)
   end
   Total(report)
   Rule("=")
@@ -388,9 +394,14 @@ function ns.DiscordReport(rangeName, side)
   if side == "guild" and not guildKey then return "You're not in a guild." end
   local since, title = Range(rangeName)
   local pending, open = ns.OpenAuctions(side, books)
+  local sales = Sales(side, books, since)
   local report = { guildKey = guildKey, title = title, totals = ns.Totals(side, books, since),
-    items = ItemsSold(side, books, since), donors = {}, bank = {} }
-  if guildKey then report.bank, report.bankTotal = BankWorth() end
+    items = PerItem(sales, "gross"), donors = {}, sellers = {}, bank = {} }
+  if guildKey then
+    local WholeName = ns.WholeNames(guildKey)
+    report.bank, report.bankTotal = BankWorth()
+    report.sellers = PerItem(sales, "gross", function(r) return WholeName(r.char) or UNKNOWN end)
+  end
   report.listed, report.listedTotal = PerItem(open, "net")
   report.inTheMail = select(2, PerItem(pending, "net"))
   for _, d in ipairs(guildKey and DonorTotals(guildKey, since) or {}) do
@@ -399,7 +410,7 @@ function ns.DiscordReport(rangeName, side)
       report.thanks = report.thanks or d.name ~= UNKNOWN
     end
   end
-  return Fit(Receipt, report, { "listed", "items", "donors" })
+  return Fit(Receipt, report, { "listed", "items", "donors", "sellers" })
 end
 
 function ns.DiscordLeaderboard(rangeName)
@@ -852,11 +863,11 @@ local function PutAllBack(backup)
   for name, value in pairs(backup.all) do db[name] = value end
   Refill(settings, backup.all.settings)
   db.settings = settings
-  ns.UpdateSave()
 end
 
 function ns.PutBack(backup)
   if backup.all then PutAllBack(backup) else PutGuildBack(backup) end
+  ns.UpdateSave()
   ns.ForgetDonors()
   ns.Changed()
 end

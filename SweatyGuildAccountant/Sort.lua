@@ -14,7 +14,7 @@ local GROUPS = {
   { "Trade goods", "51cf66", 3 },
   { "Weapons", "ffc9c9", 4 }, { "Armor", "748ffc", 4 },
   { "Bags", "c49a6c", 5 }, { "Pets and mounts", "ffa94d", 5 }, { "Everything else", "ced4da", 5 },
-  { "Quest, raid and keys", "f06bf0", 6 },
+  { "Writs and waylaid", "38bdf8", 6 }, { "Quest, raid and keys", "f06bf0", 6 },
 }
 local COLOR, KIN = {}, {}
 for _, group in ipairs(GROUPS) do COLOR[group[1]], KIN[group[1]] = group[2], group[3] end
@@ -48,6 +48,15 @@ local SPECIAL = {
   [18332] = true, [18333] = true, [18334] = true,
   [8444] = true, [15869] = true, [15870] = true, [15871] = true, [15872] = true, -- executioner's key, skeleton keys
 }
+
+-- writs and waylaid crates. for the game they're consumables or quest items
+local WRITS = {}
+for _, ids in ipairs({
+  { 22568, 22568 }, { 22600, 22626 }, { 248206, 248206 }, { 262887, 262890 }, { 264011, 264160 }, -- writs, sealed too
+  { 248549, 248549 }, { 248682, 248699 }, { 248702, 248713 }, -- crates
+}) do
+  for id = ids[1], ids[2] do WRITS[id] = true end
+end
 
 -- "Greater Healing Potion" and "Healing Potion" do the same thing
 local STRENGTH = {
@@ -110,12 +119,30 @@ function ns.Brushes()
 end
 
 -- the order inside a group. Type is by what it does
-ns.SORT_BY = { "Value", "Rarity", "Type" }
+ns.SORT_BY = { "Type", "Value", "Rarity" }
 
+-- the one it has already turns around
 function ns.SetSortBy(by)
   local guild = ns.Guild()
   if not guild or ns.Sorting() then return end
+  guild.sortBack = by == guild.sortBy and not guild.sortBack
   guild.sortBy, preview = by, nil
+  ns.Changed()
+end
+
+-- where its arrow points, same as in the lists: up from a to z, down with the most first
+function ns.SortsUp()
+  local guild = ns.GuildSettings()
+  return (guild.sortBy == "Type") ~= (guild.sortBack or false)
+end
+
+-- the side a group fills up from, inside its own squares. the groups stay where they are
+ns.ALIGN = { "Left", "Right", "Top", "Bottom" }
+
+function ns.SetAlign(side)
+  local guild = ns.Guild()
+  if not guild or ns.Sorting() then return end
+  guild.align, preview = side, nil
   ns.Changed()
 end
 
@@ -127,6 +154,7 @@ end
 
 -- much of what you collect for a quest or a reputation the game just calls junk, but it isn't gray and it stacks
 local function LooksSpecial(id)
+  if WRITS[id] then return false end
   local _, _, quality, _, _, _, _, stack, _, _, _, class, sub, bind = C_Item.GetItemInfo(id)
   return class == C.Questitem or class == C.Key or bind == 4 or SPECIAL[id] -- 4 is a quest item too
     or class == C.Miscellaneous and sub == 0 and quality > 0 and stack > 1 or false
@@ -143,6 +171,7 @@ function ns.IsSpecial(link) return IsSpecial(ns.ItemID(link)) end
 
 local function Group(id, class, sub)
   if IsSpecial(id) then return "Quest, raid and keys" end
+  if WRITS[id] then return "Writs and waylaid" end
   return SUBKINDS[class] and SUBKINDS[class][sub] or KINDS[class] or "Everything else"
 end
 
@@ -186,6 +215,7 @@ local function Read(tab)
       if not name then return nil end
       local group = Group(ns.ItemID(link), class, sub)
       local best = by == "Rarity" and quality or by == "Value" and ns.Value(link) or 0
+      if whose.sortBack then best = -best end
       local key = ns.ItemKey(link)
       local into = ns.IsKept(tab, slot, key, qty) and reserved or now
       into[slot] = With({ key = key or link, link = link, icon = icon, locked = locked, max = max or 1,
@@ -207,8 +237,11 @@ local function Shut(paint)
 end
 
 local function Before(a, b)
+  local back = whose.sortBack and whose.sortBy == "Type"
   for i = 1, #a.order do
-    if a.order[i] ~= b.order[i] then return a.order[i] < b.order[i] end
+    local x, y = a.order[i], b.order[i]
+    if back and i > 1 then x, y = y, x end -- never the groups
+    if x ~= y then return x < y end
   end
   if a.key ~= b.key then return a.key < b.key end
   return a.qty > b.qty
@@ -298,6 +331,18 @@ local function Squares(paint, shut)
   return painted, columns, room
 end
 
+-- the squares of a group in the order they fill up
+local function Align(squares)
+  local align = whose.align
+  local function Nth(slot)
+    local column, row = math.floor((slot - 1) / ROWS), (slot - 1) % ROWS
+    if align == "Top" then return row * COLUMNS + column end
+    if align == "Bottom" then return -row * COLUMNS + column end
+    return (align == "Right" and -column or column) * ROWS + row
+  end
+  table.sort(squares, function(a, b) return Nth(a) < Nth(b) end)
+end
+
 -- one more stack at the end of a list of { name, color, kin, stacks }
 local function Count(list, item)
   local last = list[#list]
@@ -311,8 +356,9 @@ end
 -- where everything goes: [slot] = item, and { { name, color, stacks } } from left to right. the third is [slot] =
 -- name, what those squares would be painted with
 local function Plan(now, paint, shut)
-  local plan, legend, areas, rest, blocks = {}, {}, {}, {}, {}
+  local plan, legend, areas, own, rest, blocks = {}, {}, {}, {}, {}, {} -- own = [name] = its squares without paint
   local painted, columns, room = Squares(paint, shut)
+  for _, squares in pairs(painted) do Align(squares) end
   for _, item in ipairs(Stacks(now)) do
     Count(legend, item)
     local squares = painted[item.group]
@@ -330,12 +376,14 @@ local function Plan(now, paint, shut)
   local places, i = Squeeze(blocks, columns, least), 0
   for b, block in ipairs(blocks) do
     for n, slot in ipairs(places[b]) do
-      local item = rest[i + math.min(n, block.stacks)]
-      areas[slot] = item.group
-      if n <= block.stacks then plan[slot] = item end
+      local name = rest[i + math.min(n, block.stacks)].group
+      areas[slot], own[name] = name, own[name] or {}
+      table.insert(own[name], slot)
     end
     i = i + block.stacks
   end
+  for _, squares in pairs(own) do Align(squares) end
+  for _, item in ipairs(rest) do plan[table.remove(own[item.group], 1)] = item end
   return plan, legend, areas
 end
 

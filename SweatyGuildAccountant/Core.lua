@@ -37,9 +37,10 @@ ns.DEFAULTS = defaults.settings
 
 local guildDefaults = {
   nextLot = 1, lots = {}, struck = {}, withdrawn = {}, hold = {}, relist = {}, -- see Ledger.lua
-  bank = {}, tabs = {}, log = {}, moneyLog = {}, protected = {}, paint = {}, strays = {}, -- see Bank.lua
+  bank = {}, tabs = {}, log = {}, moneyLog = {}, gone = {}, protected = {}, paint = {}, strays = {}, -- see Bank.lua
   autoTag = true, -- whatever you take out of the bank goes to Selling
-  sortBy = "Value", -- see ns.SORT_BY
+  sortBy = "Type", -- see ns.SORT_BY. sortBack = true turns it around
+  align = "Left", -- see ns.ALIGN
   special = {}, -- [itemID] = true or false, what you put in or took out of the quest and raid stuff
   backup = true, -- the helper keeps copies
   -- sortOrder = the groups on the Sort bank page, once you move one
@@ -303,9 +304,31 @@ function ns.Icon(link)
   return link and (select(10, C_Item.GetItemInfo(link)) or select(5, C_Item.GetItemInfoInstant(link))) or 134400
 end
 
-function ns.VendorPrice(link) return (select(11, C_Item.GetItemInfo(link))) or 0 end
-
 function ns.ItemID(link) return tonumber(link:match("item:(%d+)")) end
+
+-- the vendor price in the game's data, which deposits go by
+function ns.BasePrice(link) return (select(11, C_Item.GetItemInfo(link))) or 0 end
+
+-- some items have one but vendors won't take them, like writs. the game's own tooltip only shows a sell price when
+-- they do
+local sells = {} -- [item id] = true
+local function VendorsTake(link)
+  local id = ns.ItemID(link)
+  if sells[id] then return true end
+  local tooltip = C_TooltipInfo.GetHyperlink(link)
+  local title = tooltip and tooltip.lines[1]
+  if not title or title.leftText == RETRIEVING_ITEM_INFO then return true end -- can't tell yet
+  for _, line in ipairs(tooltip.lines) do
+    if line.type == Enum.TooltipDataLineType.SellPrice then sells[id] = true end
+  end
+  return sells[id]
+end
+
+-- what a vendor pays for one, 0 if they don't want it
+function ns.VendorPrice(link)
+  local price = ns.BasePrice(link)
+  return price > 0 and VendorsTake(link) and price or 0
+end
 
 function ns.Stackable(link) return (select(8, C_Item.GetItemInfo(link)) or 1) > 1 end
 
@@ -411,9 +434,14 @@ function ns.UpdateSave()
   for place, page in pairs(openOn) do
     -- its names up to 1.0.1 and 1.0.4
     if page == "sell:My bags" or page == "sell:My stuff" then openOn[place] = "sell:My bag" end
-    if page == "bank:Reserve" or page == "bank:Keep" then openOn[place] = "bank:Reserved" end -- up to 1.0.6
+    -- and up to 1.0.6
+    if page == "bank:Reserve" then openOn[place] = "bank:Reserve it" end
+    if page == "bank:Keep" then openOn[place] = "bank:Reserved" end
   end
-  for _, guild in pairs(ns.db.guilds) do ApplyDefaults(guild, guildDefaults) end
+  for _, guild in pairs(ns.db.guilds) do
+    if not guild.align and guild.sortBy == "Value" then guild.sortBy = "Type" end -- the default up to 1.0.7
+    ApplyDefaults(guild, guildDefaults)
+  end
   for _, who in pairs(ns.db.chars) do ApplyDefaults(who, charDefaults) end
 end
 
