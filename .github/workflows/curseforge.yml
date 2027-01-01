@@ -2,11 +2,20 @@ name: curseforge
 on:
   # from release.yml
   workflow_call:
+    inputs:
+      addon:
+        type: string
+        required: true
     secrets:
       CF_API_KEY:
         required: true
   # by hand, when that failed
   workflow_dispatch:
+    inputs:
+      addon:
+        type: choice
+        options: [accountant, goals]
+        required: true
 
 permissions:
   contents: read
@@ -15,18 +24,16 @@ permissions:
 jobs:
   upload:
     runs-on: ubuntu-latest
-    concurrency: curseforge
+    concurrency: curseforge-${{ inputs.addon }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: the last tag
-        run: |
-          tag=$(git describe --tags --abbrev=0)
-          git checkout -q "refs/tags/$tag"
-          echo "TAG=$tag" >> "$GITHUB_ENV"
+      - name: its last version
+        id: pack
+        run: sh .github/pack.sh ${{ inputs.addon }}
       # the last step leaves a status on the commit. a release goes up if there's none yet, by hand only if it failed
       - name: never twice
         id: check
@@ -37,23 +44,28 @@ jobs:
             "release " | *" failure") ;;
             *) echo "::error::$TAG has no failed upload, not sending it again"; exit 1 ;;
           esac
-      # without a key the packager skips curseforge and says all is fine
-      - name: is there a key
-        run: test -n "$CF_API_KEY"
+        env:
+          TAG: ${{ steps.pack.outputs.tag }}
+      # without them the packager skips curseforge and says all is fine
+      - name: is there a key and a project number
+        run: |
+          test -n "$CF_API_KEY"
+          grep "^## X-Curse-Project-ID: [0-9]" "$TOC"
         env:
           CF_API_KEY: ${{ secrets.CF_API_KEY }}
+          TOC: ${{ inputs.addon == 'goals' && 'goals/SweatyGuildGoals/SweatyGuildGoals.toc' || 'accountant/SweatyGuildAccountant/SweatyGuildAccountant.toc' }}
       - name: just the addon, without the windows helper
+        if: inputs.addon == 'accountant'
         run: sh .github/curseforge.sh
-      - name: its notes
-        run: cp "releases/$TAG.md" CHANGELOG.md
       - uses: BigWigsMods/packager@v2
         with:
           pandoc: false
-          args: -p ${{ vars.CF_PROJECT_ID }}
+          args: ${{ steps.pack.outputs.args }}
         env:
           CF_API_KEY: ${{ secrets.CF_API_KEY }}
       - name: remember how it went
         if: always() && steps.check.outcome == 'success'
         run: gh api "repos/$GITHUB_REPOSITORY/statuses/$(git rev-parse HEAD)" -f context="curseforge $TAG" -f state="$STATE"
         env:
+          TAG: ${{ steps.pack.outputs.tag }}
           STATE: ${{ job.status == 'success' && 'success' || 'failure' }}

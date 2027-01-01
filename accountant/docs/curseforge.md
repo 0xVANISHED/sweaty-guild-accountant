@@ -31,7 +31,7 @@
 3.  Open your mail. Sales are booked by themselves in the ledger.
 4.  Open the guild bank. Ledger &gt; Pay the homies. If the guild owes you, it's Gimmie ma money.
 
-What we keep, vendor or call bait, all of it: [https://github.com/0xVANISHED/sweaty-guild-accountant#general-opinions-and-rules](https://github.com/0xVANISHED/sweaty-guild-accountant#general-opinions-and-rules)
+What we keep, vendor or call bait, all of it: [https://github.com/0xVANISHED/sweaty-guild-accountant/blob/main/accountant/docs/rules.md](https://github.com/0xVANISHED/sweaty-guild-accountant/blob/main/accountant/docs/rules.md)
 
 Protected bank tabs are never touched. Pick them in the settings. A tab named "reserve" is protected from the start.
 

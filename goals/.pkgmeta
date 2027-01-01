@@ -1,0 +1,17 @@
+package-as: SweatyGuildGoals
+
+move-folders:
+  SweatyGuildGoals/goals/SweatyGuildGoals: SweatyGuildGoals
+
+# the release copies it from releases/
+manual-changelog: CHANGELOG.md
+
+ignore:
+  - accountant
+  - goals/docs
+  - goals/media
+  - goals/README.md
+  - goals/releases
+  - goals/tests
+  - README.md
+  - CONTRIBUTING.md

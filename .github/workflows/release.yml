@@ -1,10 +1,10 @@
 name: release
 on:
-  # by hand: the newest version in releases/. it makes the tag
+  # by hand: every new version in the releases folders. it makes the tags
   workflow_dispatch:
   # or with a tag that's already there
   push:
-    tags: ["v*"]
+    tags: ["v*", "goals-v*"]
 
 jobs:
   test:
@@ -12,8 +12,28 @@ jobs:
     permissions:
       contents: read
 
-  release:
+  tag:
     needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      addons: ${{ steps.new.outputs.addons }}
+      new: ${{ steps.new.outputs.new }}
+      again: ${{ steps.new.outputs.again }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: new
+        run: sh .github/tag.sh
+
+  release:
+    needs: tag
+    strategy:
+      fail-fast: false
+      matrix:
+        addon: ${{ fromJSON(needs.tag.outputs.addons) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -21,25 +41,47 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: tag it
-        if: github.ref_type == 'branch'
-        run: |
-          tag=$(basename "$(ls releases/v*.md | sort -V | tail -1)" .md)
-          git push origin "HEAD:refs/tags/$tag" # refuses if that version is already out
-          git tag -f "$tag"
-      - name: its notes
-        run: cp "releases/$(git describe --tags).md" CHANGELOG.md
+      - id: pack
+        run: sh .github/pack.sh ${{ matrix.addon }}
       - uses: BigWigsMods/packager@v2
         with:
           pandoc: false
+          args: ${{ steps.pack.outputs.args }}
         env:
           GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}
+      - name: its name
+        run: gh release edit "$TAG" --title "$TITLE"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.pack.outputs.tag }}
+          TITLE: ${{ steps.pack.outputs.title }}
+
+  # the addon with nothing new, not on curseforge
+  again:
+    needs: [tag, release]
+    if: needs.tag.outputs.again != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - run: sh .github/again.sh "$AGAIN" "$NEW"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AGAIN: ${{ needs.tag.outputs.again }}
+          NEW: ${{ needs.tag.outputs.new }}
 
   curseforge:
-    needs: release
+    needs: [tag, release]
+    strategy:
+      fail-fast: false
+      matrix:
+        addon: ${{ fromJSON(needs.tag.outputs.addons) }}
     permissions:
       contents: read
       statuses: write
     uses: ./.github/workflows/curseforge.yml
+    with:
+      addon: ${{ matrix.addon }}
     secrets:
       CF_API_KEY: ${{ secrets.CF_API_KEY }}

@@ -17,5 +17,6 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install lupa
-      - run: python tests/run.py
-      - run: python tests/helper.py
+      - run: python accountant/tests/run.py
+      - run: python goals/tests/run.py
+      - run: python accountant/tests/helper.py

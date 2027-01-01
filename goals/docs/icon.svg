@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <radialGradient id="skin" gradientUnits="userSpaceOnUse" cx="38" cy="30" r="42">
+      <stop offset="0" stop-color="#ffe98a"/><stop offset=".55" stop-color="#ffc52e"/><stop offset="1" stop-color="#e08a10"/>
+    </radialGradient>
+    <linearGradient id="sweat" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#c9f3ff"/><stop offset="1" stop-color="#1e9bf0"/>
+    </linearGradient>
+  </defs>
+  <!-- a flexed arm -->
+  <g fill="url(#skin)" stroke="#8a4a08" stroke-width="3" stroke-linejoin="round">
+    <path d="M12 12 C12 6 16 3 22 3 L34 14 C33 20 30 22 28 23 C27 28 27 32 28.5 36 C32 29 38 25.5 44 26 C51 26.5 57 31 62 37 C62.5 45 61 51 57.5 57.5
+      C47 61.5 34 61.5 21 60 C10 58.5 3 54 4 45 C5 36 11 29 13 22 C12 19 12 16 12 12 Z"/>
+    <!-- fingers, and the thumb over them -->
+    <g stroke-width="2.4">
+      <rect x="20" y="15.4" width="17" height="7.4" rx="3.7"/>
+      <rect x="19" y="9" width="20.5" height="7.6" rx="3.8"/>
+      <rect x="18" y="2.4" width="20" height="7.8" rx="3.9"/>
+      <rect x="13.5" y="10.2" width="17" height="7.4" rx="3.7" transform="rotate(24 22 14)"/>
+    </g>
+  </g>
+  <!-- the crook and the muscle -->
+  <path d="M28.5 36 C27 42 30 46 35 48 M54.5 41 C54 46.5 50 50 45 51" fill="none" stroke="#5a2c05" stroke-width="3" stroke-linecap="round"/>
+  <!-- sweat -->
+  <g fill="url(#sweat)" stroke="#0b4f8a" stroke-width="2" stroke-linejoin="round">
+    <path d="M53 4 C58 13 62 17 62 23 A8 8 0 0 1 46 23 C46 17 50 13 53 4 Z"/>
+    <path d="M8 34 C11 40 14 43 14 47 A6 6 0 0 1 2 47 C2 43 5 40 8 34 Z"/>
+  </g>
+  <path d="M50 21 Q50 26 53 27" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+</svg>

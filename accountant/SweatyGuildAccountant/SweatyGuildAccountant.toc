@@ -5,6 +5,7 @@
 ## Version: @project-version@
 ## Category: Auction House
 ## Group: SweatyGuildAccountant
+## X-Curse-Project-ID: 1897013
 ## SavedVariables: SweatyGuildAccountantDB, SweatyGuildAccountantExport
 ## OptionalDeps: Auctionator, TradeSkillMaster, DaylightUI, WaylaidCost, SweatyGuildAccountant_Data
 ## IconTexture: Interface\AddOns\SweatyGuildAccountant\icon

@@ -1,0 +1,22 @@
+package-as: SweatyGuildAccountant
+
+move-folders:
+  SweatyGuildAccountant/accountant/SweatyGuildAccountant: SweatyGuildAccountant
+  SweatyGuildAccountant/accountant/SweatyGuildAccountant_Data: SweatyGuildAccountant_Data
+
+# the release copies it from releases/
+manual-changelog: CHANGELOG.md
+
+ignore:
+  - goals
+  - accountant/docs
+  - accountant/media
+  - accountant/README.md
+  - accountant/releases
+  - accountant/tests
+  - README.md
+  - CONTRIBUTING.md
+
+optional-dependencies:
+  - auctionator
+  - tradeskill-master
