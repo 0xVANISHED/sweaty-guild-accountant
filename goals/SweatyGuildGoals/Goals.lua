@@ -1,6 +1,8 @@
 -- a goal = { id, name, gold = how much it needs, items = { [itemID] = amount, 0 = always needed }, order = its items as
 --   you added them, day it started, since = when you made it, draft = there's nothing in it yet, live = how it is in
---   the guild info, seen = it was in there once, have = what it says there is, over = when it ended }
+--   the guild info, seen = it was in there once, have = what it says there is, over = when it was deleted, gone = the
+--   version of the guild info that didn't have it any more, 0 = there was none }
+-- deleted ones stay saved, because of what people gave, and so that an older guild info can't bring them back
 local _, ns = ...
 local time = GetServerTime
 
@@ -9,11 +11,11 @@ function ns.GoalName(goal)
   return name ~= "" and name or goal.seen and "Guild goal" or "New goal"
 end
 
--- what isn't in the guild info is only for who can edit that
-function ns.Goals()
+-- what isn't in the guild info is only for who can edit that. deleted = with those
+function ns.Goals(deleted)
   local goals, all = {}, ns.CanEdit()
   for _, goal in ipairs(ns.Guild().goals) do
-    if all or goal.live or goal.seen then goals[#goals + 1] = goal end
+    if (all or goal.live or goal.seen) and (deleted or not goal.over) then goals[#goals + 1] = goal end
   end
   return goals
 end
@@ -24,7 +26,7 @@ end
 
 function ns.OpenGoals()
   local goals = {}
-  for _, goal in ipairs(ns.Goals()) do if not goal.over and not goal.draft then goals[#goals + 1] = goal end end
+  for _, goal in ipairs(ns.Goals()) do if not goal.draft then goals[#goals + 1] = goal end end
   return goals
 end
 
@@ -86,26 +88,47 @@ function ns.Missing(goal)
   if goal.gold == 0 then return "How much gold?" end
 end
 
--- nobody saw it, and what it has can wait for another goal. any other one stays in the list
-function ns.Deletes(goal)
+-- nobody saw it, and what it has can wait for another goal
+local function OnlyYours(goal)
   if goal.live or goal.seen then return false end
   for _, row in ipairs(ns.GiftsOf(goal)) do if not row.assigned then return false end end
   return true
 end
-function ns.EndGoal(goal)
-  if ns.Deletes(goal) then
+
+local thrown = {} -- [goal] = its guild, so you can undo those too until you log out
+function ns.DeleteGoal(goal)
+  if OnlyYours(goal) then
     for _, row in ipairs(ns.GiftsOf(goal)) do
       for _, line in ipairs(row.gift and {} or row.lines) do line.goal = nil end
     end
     table.remove(ns.Guild().goals, select(2, ns.FindGoal(goal.id)))
-  else
-    goal.over = time()
+    thrown[goal] = #ns.Lines(goal) > 0 and ns.Guild() or nil
   end
+  goal.over = time()
+  ns.Log("goal %d is deleted", goal.id)
   ns.Changed()
 end
 
-function ns.ReopenGoal(goal)
-  goal.over = nil
+-- what went last, for a day. it's more than one if somebody took them out of the guild info together
+function ns.LastDeleted()
+  local goals, last = {}, time() - 86400
+  local function Add(goal)
+    if not goal.over or goal.over < last then return end
+    if goal.over > last then goals, last = {}, goal.over end
+    goals[#goals + 1] = goal
+  end
+  for _, goal in ipairs(ns.Guild().goals) do Add(goal) end
+  for goal, guild in pairs(thrown) do if guild == ns.Guild() then Add(goal) end end
+  return goals
+end
+
+function ns.BringBack(goals)
+  for _, goal in ipairs(goals) do
+    goal.over, goal.gone = nil, nil
+    if thrown[goal] then table.insert(ns.Guild().goals, goal) end
+    thrown[goal] = nil
+    ns.Log("goal %d is back", goal.id)
+  end
   ns.Changed()
 end
 
@@ -169,31 +192,46 @@ function ns.Records()
   return records, goals
 end
 
--- the guild info has these goals now. your changes that aren't in it yet stay until you log in or reload: first = that
--- just happened
-function ns.TakeOver(fresh, first)
-  local guild, taken = ns.Guild(), {}
-  local function Match(test)
-    for _, goal in ipairs(guild.goals) do
-      if not taken[goal] and not goal.draft and test(goal) then return goal end
+-- which of yours is this one from the guild info
+local function FindMine(new, taken)
+  local whole = Whole(new)
+  local function Match(test, deleted)
+    for _, goal in ipairs(ns.Guild().goals) do
+      if not taken[goal] and not goal.draft and (goal.over ~= nil) == deleted and test(goal) then return goal end
     end
   end
+  local function IsSame(goal) return goal.live == whole end
+  local function WillBe(goal) return Wanted(goal) == whole end
+  local function HasTitle(goal)
+    return new.name and goal.day == new.day and ns.CleanName(goal.name) == ns.CleanName(new.name)
+  end
+  local function HasRecord(goal) return goal.live and ns.Record(goal) == ns.Record(new) end
+  return Match(IsSame, false) or Match(WillBe, false) or Match(IsSame, true)
+    or Match(HasTitle, false) or Match(HasRecord, false) or Match(HasTitle, true) or Match(HasRecord, true)
+end
+
+-- you deleted it and that isn't in the guild info yet, or somebody saved an older copy. in a newer one it's really
+-- back. the versions start again after 64
+local function StaysDeleted(goal, version)
+  if not goal.gone then return goal.over and goal.live end
+  local newer = (version - goal.gone) % 64
+  return goal.gone > 0 and (newer == 0 or newer >= 32)
+end
+
+-- the guild info has these goals now. your changes that aren't in it yet stay until you log in or reload: first = that
+-- just happened. what you deleted stays deleted
+function ns.TakeOver(fresh, version, first)
+  local guild, taken, now = ns.Guild(), {}, time()
   for _, new in ipairs(fresh) do
     new.seen = true
+    local goal = FindMine(new, taken)
+    new.name = new.name or goal and goal.name -- somebody took its line out. you still know the title
     local whole = Whole(new)
-    local goal = Match(function(g) return g.live == whole end)
-      or Match(function(g) return Wanted(g) == whole end)
-      or Match(function(g) return new.name and g.day == new.day and ns.CleanName(g.name) == ns.CleanName(new.name) end)
-      or Match(function(g) return g.live and ns.Record(g) == ns.Record(new) end)
-    if goal and not new.name then -- somebody took its line out. you still know the title
-      new.name = goal.name
-      whole = Whole(new)
-    end
-    local back = goal and goal.over and not goal.live
     if not goal then
       goal = ns.AddGoal(guild, new)
-    elseif first or back or goal.live and goal.live ~= whole and Wanted(goal) == goal.live then
-      goal.name, goal.gold, goal.items, goal.over = new.name, new.gold, new.items, nil
+    elseif not StaysDeleted(goal, version)
+      and (first or goal.over or goal.live and goal.live ~= whole and Wanted(goal) == goal.live) then
+      goal.name, goal.gold, goal.items, goal.over, goal.gone = new.name, new.gold, new.items, nil, nil
     end
     if ns.CleanName(goal.name) == "" then goal.name = new.name end
     goal.live, goal.seen, goal.have, taken[goal] = whole, true, new.have, true
@@ -201,12 +239,14 @@ function ns.TakeOver(fresh, first)
   end
   for i = #guild.goals, 1, -1 do
     local goal = guild.goals[i]
-    if first and not taken[goal] and not goal.live and not goal.seen and not goal.over then
+    local isNew = not goal.live and not goal.seen and not goal.over
+    if first and isNew and not taken[goal] then
       ns.Log("dropped %s, it's not in the guild info", ns.GoalName(goal))
       table.remove(guild.goals, i)
-    elseif not taken[goal] and (goal.live or first) then
-      if first or Wanted(goal) == goal.live then goal.over = goal.over or time() end
+    elseif not taken[goal] then
+      if goal.live or first then goal.over = goal.over or now end
       goal.live = nil
+      if goal.over then goal.gone = version or 0 end
     end
   end
 end

@@ -59,7 +59,7 @@ end
 local function GoalFor(line)
   if line.goal and ns.FindGoal(line.goal) then return true, line.goal end
   local that, sure = {}, {}
-  for _, goal in ipairs(ns.Goals()) do
+  for _, goal in ipairs(ns.Goals(true)) do
     if WasFor(goal, line) then
       that[#that + 1] = goal.id
       if line.t >= (goal.since or 0) then sure[#sure + 1] = goal.id end
@@ -196,8 +196,9 @@ end
 -- a row = { t, who, item, qty or copper, goal, cancelled, gift = the one in Gifts.lua, lines = in the bank's log,
 --   banked = is all of it in the bank, or did somebody get it, out = there was no bank and it's not in there,
 --   has = who has it then, part = how much is, passed = whose gift this really is, offer = whose it could be,
---   assigned = its goal was picked by hand, much = { [the gift or a line] = how much of it }, earlier = only the guild
---   info knows about it }. a gift or a line that was moved by hand has was = the goal before that, and moved = when
+--   assigned = its goal was picked by hand, was = the deleted goal it's from, much = { [the gift or a line] = how much
+--   of it }, earlier = only the guild info knows about it }. a gift or a line that was moved by hand has was = the goal
+--   before that, and moved = when
 local function Work(guild)
   local lines, left = ns.Deposits(guild)
   local books = { gifts = guild.gifts, lines = lines, left = left, banked = {}, used = {} }
@@ -229,7 +230,7 @@ end
 -- the guild info says how much there was at one time. what your addon doesn't have of that is a row too
 local function Earlier(rows)
   local more = {}
-  for _, goal in ipairs(ns.Goals()) do
+  for _, goal in ipairs(ns.Goals(true)) do
     local have = goal.have
     for _, line in ipairs(have and ns.Lines(goal) or {}) do
       local gold = line == "gold"
@@ -247,6 +248,17 @@ local function Earlier(rows)
   return rows
 end
 
+-- what a deleted goal got waits for another one. if it had everything it's used up
+local function Free(rows)
+  for _, row in ipairs(rows) do
+    local goal = ns.FindGoal(row.goal)
+    local over = goal and goal.over
+    if over and not row.earlier and not row.passed and (row.cancelled or over) >= over and ns.Share(goal) < 1 then
+      row.goal, row.was, row.assigned = nil, goal.id, nil
+    end
+  end
+end
+
 local ledger, sums, whose
 ns.OnChange(function() ledger = nil end)
 local function Ledger()
@@ -261,6 +273,7 @@ local function Ledger()
       end
     end
   end
+  Free(ledger)
   return ledger
 end
 
@@ -345,7 +358,7 @@ end
 -- goal = nil: unassigned
 function ns.Assign(row, goal)
   local id, gift = goal and goal.id, row.gift
-  for _, r in ipairs(gift and { gift } or row.lines) do r.was, r.moved = row.goal, time() end
+  for _, r in ipairs(gift and { gift } or row.lines) do r.was, r.moved = row.goal or row.was, time() end
   ns.Log("assign: %s, item %s, %s, goal %s", row.who, tostring(row.item), tostring(Much(row)), tostring(id))
   if gift then gift.goal, gift.assigned, gift.loose, gift.auto = id, goal and true or nil, not goal or nil, nil
   else for _, line in ipairs(row.lines) do line.goal = id end end

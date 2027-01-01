@@ -67,11 +67,11 @@ local function BuildHow(page)
 end
 
 local function ColorOf(goal)
-  if goal.unplaced or goal.over then return DULL end
+  if goal.unplaced then return DULL end
   return ns.Share(goal) >= 1 and DONE or COLORS[(goal.id - 1) % #COLORS + 1]
 end
 
-local function IsPrivate(goal) return not goal.unplaced and not goal.over and not goal.live end
+local function IsPrivate(goal) return not goal.unplaced and not goal.live end
 
 local function MakeCard(row)
   row.Paint = Look.Card(row, ROOM)
@@ -107,29 +107,36 @@ local function FillCard(row, goal, isPicked)
     return
   end
   local share, says = ns.Share(goal)
-  local state = goal.over and " (over)" or goal.draft and " (empty)"
-    or ns.CanEdit() and ns.IsWaiting(goal) and " (waiting)" or ""
+  local state = goal.draft and " (empty)" or ns.CanEdit() and ns.IsWaiting(goal) and " (waiting)" or ""
   local first = ns.Lines(goal)[1]
   row.frame:SetColorTexture(color[1], color[2], color[3], 0.9)
   row.icon:SetTexture(first and ns.LineIcon(first) or 134400)
-  row.icon:SetDesaturated(color == DULL)
   row.name:SetText(ns.GoalName(goal))
   row.bar.Set(share, row:GetWidth() - 72, color)
   row.bar.text:SetText(says .. state)
   row.done:SetShown(share >= 1)
 end
 
--- what's open, then what's over, then what isn't in any goal
+-- the goals, then what isn't in any of them
 local function Cards(picked)
-  local cards = {}
-  for _, over in ipairs({ false, true }) do
-    for _, goal in ipairs(ns.Goals()) do if (goal.over ~= nil) == over then cards[#cards + 1] = goal end end
-  end
+  local cards = ns.Goals()
   local rows, left = ns.CanEdit() and ns.GiftsOf(nil) or {}, 0
   for _, row in ipairs(rows) do if not row.cancelled and not row.passed then left = left + 1 end end
   -- cancelled ones stay until you look at something else
   if left > 0 or picked == 0 and #rows > 0 then cards[#cards + 1] = { id = 0, unplaced = true, count = left } end
   return cards
+end
+
+-- what happens to its donations
+local function AfterDelete(goal)
+  local n = 0
+  for _, row in ipairs(ns.GiftsOf(goal)) do
+    if not row.cancelled and not row.passed and not row.earlier then n = n + 1 end
+  end
+  if n == 0 then return end
+  if ns.Share(goal) >= 1 then return "What people gave still counts in the report." end
+  return n == 1 and "Its donation goes to Unassigned donations."
+    or ("Its %d donations go to Unassigned donations."):format(n)
 end
 
 -- the boxes for a donation by hand. OnAdd(who, what, has) returns false when that didn't work
@@ -404,7 +411,7 @@ local function BuildDonations(side, edit)
     title:SetText(goal and ns.GoalName(goal) or "Unassigned donations")
     bar:SetShown(goal ~= nil)
     if goal then bar.Set(ns.Share(goal), RIGHT, ColorOf(goal)) end
-    open:SetShown(can and goal ~= nil and not goal.over)
+    open:SetShown(can and goal ~= nil)
     open:SetText(adding and "Close" or "Add donation manually")
     form:SetShown(adding == true)
     form.Fit()
@@ -431,7 +438,7 @@ local function BuildEditor(side)
   local goal, typing, jump -- jump = the line whose amount you type next
 
   local add
-  local title = Look.Entry(view, 300, function(text)
+  local title = Look.Entry(view, 290, function(text)
     goal.name = text
     ns.Changed()
   end, "Title")
@@ -447,7 +454,6 @@ local function BuildEditor(side)
     if typing then typing:ClearFocus() end
   end
   local function Put(line, amount)
-    if goal.over then return end
     view.Settle()
     if line == "gold" then
       goal.gold = amount or goal.gold or 0
@@ -590,20 +596,14 @@ function ns.BuildGoals(page)
   local side = CreateFrame("Frame", nil, page)
   side:SetPoint("TOPLEFT", Look.INNER - RIGHT, 0)
   side:SetPoint("BOTTOMRIGHT")
-  local edit = Button(side, "Edit", 80, function()
-    local goal = Goal()
-    if goal.over then ns.ReopenGoal(goal) else Pick(picked, not editing) end
-  end)
+  local edit = Button(side, "Edit", 80, function() Pick(picked, not editing) end)
   edit:SetPoint("TOPRIGHT")
-  Hint(edit, function()
-    return Goal().over and "Collect for it again." or editing and "Back to the donations."
-      or "Change the title, gold or items."
-  end)
-  local over = Button(side, "End goal", 80, function()
+  Hint(edit, function() return editing and "Back to the donations." or "Change the title, gold or items." end)
+  local delete = Button(side, "", 90, function()
     local goal = Goal()
-    if ns.Deletes(goal) and #ns.Lines(goal) > 0 and sure ~= picked then
+    if #ns.Lines(goal) > 0 and sure ~= picked then
       sure = picked
-      C_Timer.After(4, function()
+      C_Timer.After(6, function()
         sure = nil
         ns.Refresh()
       end)
@@ -612,16 +612,31 @@ function ns.BuildGoals(page)
     end
     page.Leave()
     sure = nil
-    ns.EndGoal(goal)
+    ns.DeleteGoal(goal)
   end)
-  Hint(over, function()
-    return not ns.Deletes(Goal()) and "Stop collecting. The donations stay."
-      or sure == picked and "Press again to delete it." or "Remove this goal."
+  Hint(delete, function()
+    return sure == picked and "Press again to delete it." or "Remove this goal. What people gave stays saved."
   end)
   local donations, editor = BuildDonations(side, edit), BuildEditor(side)
   local says = Text(page)
   says:SetPoint("LEFT", page, "BOTTOMLEFT", Look.INNER - RIGHT, -Look.BELOW / 2)
   says:SetPoint("RIGHT", page, "BOTTOMRIGHT", 0, -Look.BELOW / 2)
+
+  local gone = Text(page, "off")
+  gone:SetPoint("LEFT", page, "BOTTOMLEFT", HOW + GAP, -Look.BELOW / 2)
+  local undo = Button(page, "Undo", 64, function()
+    local goals = ns.LastDeleted()
+    ns.BringBack(goals)
+    Pick(goals[1].id)
+  end)
+  undo:SetPoint("RIGHT", page, "BOTTOMLEFT", HOW + GAP + LEFT, -Look.BELOW / 2)
+  gone:SetPoint("RIGHT", undo, "LEFT", -8, 0)
+  local function ShowGone()
+    local goals = ns.CanEdit() and ns.LastDeleted() or {}
+    gone:SetText(#goals == 1 and ns.GoalName(goals[1]) .. " is deleted." or #goals .. " goals are deleted.")
+    gone:SetShown(#goals > 0)
+    undo:SetShown(#goals > 0)
+  end
 
   page.TakeName = donations.TakeName
   function page.Link(link)
@@ -642,6 +657,7 @@ function ns.BuildGoals(page)
     end
     FillHow()
     ShowCards(cards)
+    ShowGone()
     new:SetShown(can)
     side:SetShown(goal ~= nil)
     says:SetText("")
@@ -649,17 +665,17 @@ function ns.BuildGoals(page)
 
     if goal.draft then editing = true end
     local isGoal = not goal.unplaced
-    local building = can and isGoal and not goal.over and editing == true
+    local building = can and isGoal and editing == true
     donations:SetShown(not building)
     editor:SetShown(building)
-    edit:SetShown(can and isGoal and (goal.over ~= nil or not goal.draft))
-    edit:SetText(goal.over and "Reopen" or building and "Done" or "Edit")
-    over:SetShown(building)
+    edit:SetShown(can and isGoal and not goal.draft)
+    edit:SetText(building and "Done" or "Edit")
+    delete:SetShown(building)
     if not building then donations.Fill(isGoal and goal or nil) return end
-    over:ClearAllPoints()
-    over:SetPoint("TOPRIGHT", goal.draft and 0 or -88, 0)
-    over:SetText(not ns.Deletes(goal) and "End goal" or sure == picked and "Sure?" or "Delete")
-    says:SetText(ns.Missing(goal) or "")
+    delete:ClearAllPoints()
+    delete:SetPoint("TOPRIGHT", goal.draft and 0 or -88, 0)
+    delete:SetText(sure == picked and "Sure?" or "Delete goal")
+    says:SetText(sure == picked and AfterDelete(goal) or ns.Missing(goal) or "")
     editor.Fill(goal)
   end
 end

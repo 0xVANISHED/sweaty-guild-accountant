@@ -145,7 +145,7 @@ local function Check()
   local from, _, goals, about = Section(text)
   if goals or not from then
     state, version = from and "ok" or "none", goals and about or version
-    ns.TakeOver(goals or {}, not read[name])
+    ns.TakeOver(goals or {}, from and version, not read[name])
     read[name] = true
   else
     state = about

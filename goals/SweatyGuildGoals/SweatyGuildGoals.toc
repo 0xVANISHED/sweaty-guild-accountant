@@ -2,7 +2,7 @@
 ## Title: Sweaty Guild Goals
 ## Notes: Guild goals in the guild info, and who gave what for them.
 ## Author: 0xVANISHED
-## Version: 1.0.0
+## Version: 1.0.1
 ## Category: Guild
 ## X-Curse-Project-ID: 1926004
 ## SavedVariables: SweatyGuildGoalsDB

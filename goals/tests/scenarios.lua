@@ -317,7 +317,7 @@ Test("it says so when you pasted something else, and your old text is still ther
   W.Paste(W.info .. Press())
   Is(Sees("isn't just what you copied"), true) Is(ns.Guild().before.text, "Welcome!\nRaids on Sunday.")
   W.Paste(ns.Guild().before.text) Is(Sees("isn't just what you copied"), false) Is(W.info, "Welcome!\nRaids on Sunday.")
-  ns.ReopenGoal(ns.Guild().goals[1]) W.Paste(Press():sub(1, -4))
+  ns.BringBack(ns.LastDeleted()) W.Paste(Press():sub(1, -4))
   Is(ns.InfoState(), "damaged") Is(Sees("Please update the guild info"), true) Is(ns.Unsent(), 1)
   Is(ns.Guild().before.text, "Welcome!\nRaids on Sunday.") Save() Is(ns.InfoState(), "ok")
   -- somebody else changed it before you got to it
@@ -420,10 +420,10 @@ Test("!donate lines, linked and typed", function()
   Gave("heavy runecloth bandages 20x", 14530, 20, raid)
   Gave("3 flasks of the titans", 13510, 3, raid)
   Gave("3x flask of the titans", 13510, 3, raid)
-  Is(ns.db.names.woolcloth, 2592) ns.db.names.woolcloth = nil ns.EndGoal(tab)
+  Is(ns.db.names.woolcloth, 2592) ns.db.names.woolcloth = nil ns.DeleteGoal(tab)
   Gave("7 wool cloth", 2592, 7, nil) -- only the game knows it
   Gave("wool cloth", 2592, 1, nil)
-  ns.ReopenGoal(tab)
+  ns.BringBack({ tab })
   Gave("5g", nil, nil, nil, 50000) -- two goals want gold
   Gave("5g bank tab", nil, nil, tab, 50000)
   Gave("2g 50s for the feast", nil, nil, feast, 25000)
@@ -600,9 +600,9 @@ Test("only what went in while the goal was up", function()
   W.Log("deposit", "Mirelle Dawn", GOLD, 10000) W.Advance(3 * 86400)
   local tab = Goal("Bank tab", 100) local draft = ns.NewGoal() draft.name = "Nothing yet"
   W.Bank(true) W.Log("deposit", "Mirelle Dawn", GOLD, 20000) W.Advance(6)
-  Is(Rows(tab), "Mirelle 2g ok") W.Advance(60) ns.EndGoal(tab) W.Advance(60)
+  Is(Rows(tab), "Mirelle 2g ok") W.Advance(60) ns.DeleteGoal(tab) W.Advance(60)
   W.Log("deposit", "Mirelle Dawn", GOLD, 30000) W.Say("!donate 1g") W.Advance(6)
-  Is(Rows(tab), "Mirelle 2g ok") Is(Rows(draft), "") Is(Rows(nil), "Mirelle 1g ok")
+  Is(Rows(draft), "") Is(Rows(nil), "Mirelle 1g ok, Mirelle 2g ok")
 end)
 
 Test("a cancelled gift stays cancelled, also in the bank", function()
@@ -748,10 +748,12 @@ Test("a goal that's up shows its gifts, and Edit goes back to building", functio
   On("Done"):Click() W.Advance(1) Is(#Boxes(), 0)
   On("Edit"):Click() W.Advance(1) Save() On("Goals"):Click() W.Advance(1)
   Is(ns.Unsent(), 0) Is(#Boxes(), 0) Is(ns.Decode(W.info:match("SGG1[^\n]+"))[1].items[13510], 10)
-  On("Edit"):Click() W.Advance(1) On("End goal"):Click() W.Advance(1) Is(ns.Unsent(), 1) Is(goal.over ~= nil, true)
-  On("Reopen"):Click() W.Advance(1) Is(ns.Unsent(), 0)
-  On("Edit"):Click() W.Advance(1) On("End goal"):Click() W.Advance(1) Save() On("Goals"):Click() W.Advance(1)
-  assert(not W.info:find("SGG1", 1, true), W.info) Is(#ns.Guild().goals, 1)
+  local function Delete()
+    On("Edit"):Click() W.Advance(1) On("Delete goal"):Click() W.Advance(1) Is(#ns.Goals(), 1) On("Sure?"):Click() W.Advance(1)
+  end
+  Delete() Is(ns.Unsent(), 1) Is(#ns.Goals(), 0)
+  On("Undo"):Click() W.Advance(1) Is(ns.Unsent(), 0) Is(ns.Goals()[1], goal) Is(Needs(), "Flask of the Titans: 2 of 10")
+  Delete() Save() On("Goals"):Click() W.Advance(1) assert(not W.info:find("SGG1", 1, true), W.info) Is(#ns.Goals(), 0)
 end)
 
 Test("adding a gift by hand, and saying whose it was", function()
@@ -801,8 +803,62 @@ Test("deleting a goal nobody saw asks once, when there's something in it", funct
   On("New goal"):Click() W.Advance(1) On("Delete"):Click() W.Advance(1) Is(#ns.Guild().goals, 0)
   On("New goal"):Click() W.Advance(1)
   ns.AddItem(ns.Guild().goals[1], 13510, 5) W.Advance(1)
-  On("Delete"):Click() W.Advance(1) Is(#ns.Guild().goals, 1) On("Sure?") W.Advance(5) On("Delete"):Click()
-  W.Advance(1) On("Sure?"):Click() W.Advance(1) Is(#ns.Guild().goals, 0)
+  On("Delete"):Click() W.Advance(1) Is(#ns.Guild().goals, 1) On("Sure?") W.Advance(7) On("Delete"):Click()
+  W.Advance(1) On("Sure?"):Click() W.Advance(1) Is(#ns.Guild().goals, 0) Is(Sees("New goal is deleted."), true)
+  On("Undo"):Click() W.Advance(1) Is(ns.Goals()[1].items[13510], 5) Is(pcall(On, "Undo"), false)
+end)
+
+Test("what a deleted goal got waits for another one, unless it had everything", function()
+  Reset(function() W.tabs = 0 end)
+  local raid, tab, feast = Goal("Raid", nil, { [FLASK] = 5 }), Goal("Bank tab", 3), Goal("Feast", nil, { [2589] = 20 })
+  W.Say("!donate 2 flask of the titans") W.Advance(60) W.Say("!donate flask of the titans", "Brunda Oak") W.Advance(60)
+  W.Say("!donate 3g") W.Advance(60) W.Say("!donate 1 flask of the titans") ns.CancelGift(ns.GiftsOf(raid)[1]) W.Advance(60)
+  Save() Open() local report = ns.Leaderboard()
+  local function Delete(goal)
+    Card(goal):Click() W.Advance(1) On("Edit"):Click() W.Advance(1) On("Delete goal"):Click() W.Advance(1)
+  end
+  Delete(raid) Is(Sees("Its 2 donations go to Unassigned donations."), true) On("Sure?"):Click() W.Advance(1)
+  Is(Card(raid), nil) Is(Sees("Raid is deleted."), true) Is(Rows(nil), "Brunda 1 13510, Mirelle 2 13510")
+  Is(ns.Leaderboard(), report) Is(#ns.Guild().gifts, 4)
+  Delete(tab) Is(Sees("What people gave still counts in the report."), true) On("Sure?"):Click() W.Advance(1)
+  Is(Rows(nil), "Brunda 1 13510, Mirelle 2 13510") Is(ns.Leaderboard(), report) Is(ns.Unsent(), 2)
+  -- it stays there until you pick another goal, and undo brings the rest back
+  local night = Goal("Raid night", nil, { [FLASK] = 9 }) W.Advance(1) Is(Rows(night), "")
+  Unassigned():Click() W.Advance(1) On("Assign"):Click() Is(table.concat(W.menu.says, ", "), "Assign to, Raid night")
+  W.menu.Pick("Raid night") W.Advance(1) Is(Rows(night), "Mirelle 2 13510") Is(Rows(nil), "Brunda 1 13510")
+  On("Cancel"):Click() W.Advance(1) Is(Rows(nil), "Brunda 1 13510 cancelled") On("Undo"):Click() W.Advance(1)
+  Save() Is(ns.Unsent(), 0) Login() Open() Is(#ns.Goals(), 2) Is(Rows(nil), "Brunda 1 13510")
+  ns.BringBack(ns.LastDeleted()) ns.BringBack(ns.LastDeleted()) Is(#ns.LastDeleted(), 0) Is(ns.Unsent(), 2)
+  Is(Rows(raid), "Mirelle 1 13510 cancelled, Brunda 1 13510") Is(Rows(tab), "Mirelle 3g") Is(Rows(nil), "")
+  ns.DeleteGoal(feast) W.Advance(86401) Is(#ns.LastDeleted(), 0)
+end)
+
+Test("a deleted goal doesn't come back from an older guild info", function()
+  Reset() local raid, tab = Goal("Raid", nil, { [FLASK] = 5 }), Goal("Bank tab", 100) Save()
+  local function Read(info) W.info = info C_GuildInfo.GuildRoster() W.Advance(1) end
+  local function There(names)
+    local says = {}
+    for i, goal in ipairs(ns.Goals()) do says[i] = ns.GoalName(goal) end
+    if table.concat(says, ", ") ~= names then error("There: " .. table.concat(says, ", ") .. " want " .. names, 2) end
+  end
+  -- somebody has a change that they copied before they knew
+  local old = W.info tab.gold = 200 ns.Changed() local theirs = ns.WholeInfo() tab.gold = 100
+  ns.DeleteGoal(raid) Read((old:gsub("Welcome", "Hello"))) There("Bank tab") Is(ns.Unsent(), 1)
+  Login() There("Bank tab") Is(ns.Unsent(), 1) Save() There("Bank tab") Is(ns.Unsent(), 0) local without = W.info
+  Read(theirs) There("Bank tab") Is(ns.Unsent(), 1) Is(ns.Goals()[1].gold, 200)
+  Login() There("Bank tab") Is(ns.Unsent(), 1) Save() Is(W.info:find("Raid -", 1, true), nil) Is(ns.Unsent(), 0)
+  -- but when somebody brings it back after that, it is
+  local mine = ns.BackupText(GetGuildInfo("player")) ns.BringBack({ raid }) Save() local back = W.info
+  ns.PutBack(ns.ReadBackup(mine)) Read(without) There("Bank tab") Read(back) There("Raid, Bank tab") Is(ns.Unsent(), 0)
+  -- a new one with the same title is another one
+  raid = ns.Goals()[1] ns.DeleteGoal(raid) local new = Goal("Raid", nil, { [FLASK] = 5 }) Is(ns.Unsent(), 2)
+  Save() There("Bank tab, Raid") Is(ns.Unsent(), 0) Is(new.live ~= nil, true) Is(raid.live, nil)
+  -- your own change doesn't keep one that somebody else deleted
+  new.items[FLASK] = 7 ns.Changed() Read((without:gsub("SGG1[^\n]+", ns.Encode({ ns.Record(ns.Goals()[1]) }, 30)))) There("Bank tab")
+  -- somebody took out our whole part
+  Read("Hi") There("") Open() Is(Sees("Bank tab is deleted."), true) ns.BringBack({ new })
+  Save() W.Advance(60) Goal("Feast", 5) Save() Read("Hi") Open() Is(Sees("2 goals are deleted."), true)
+  On("Undo"):Click() W.Advance(1) There("Raid, Feast") Is(ns.Unsent(), 2)
 end)
 
 Test("without the right to edit the guild info it's all only there to look at", function()
@@ -844,7 +900,7 @@ Test("the red ! is there until the guild info is right", function()
   Is(Marked(), false) local goal = Goal("Bank tab", 100) Is(Marked(), true)
   Save() Is(Marked(), false) On("Goals"):Click() Is(Marked(), false)
   goal.gold = 150 ns.Changed() Is(Marked(), true) goal.gold = 100 ns.Changed() Is(Marked(), false)
-  ns.EndGoal(goal) Is(Marked(), true) Save() Is(Marked(), false)
+  ns.DeleteGoal(goal) Is(Marked(), true) Save() Is(Marked(), false)
 end)
 
 Test("an item without an amount is always needed", function()
@@ -982,7 +1038,7 @@ Test("any item in the game says so when a goal still needs it", function()
   Is(Says(2589), " \nGUILD GOAL ITEM!\nRaid (always needed)\n") Is(Says(2840), "")
   -- not when there's enough, or the goal is over
   W.Say("!donate flask of the titans for the raid") Is(Says(FLASK), " \nGUILD GOAL ITEM!\nBank tab (need 5 of 5 from you)\n")
-  ns.EndGoal(tab) Is(Says(FLASK), "") Is(Says(RUNE), "")
+  ns.DeleteGoal(tab) Is(Says(FLASK), "") Is(Says(RUNE), "")
   -- nothing it can't read, and for who only looks too
   W.secret = 2589 Is(Says(2589), "") W.secret = nil W.forbidden = true Is(Says(2589), "") W.forbidden = nil
   W.onItem(GameTooltip, nil) W.onItem(GameTooltip, {})
@@ -1047,9 +1103,9 @@ end)
 Test("after you log in the guild info decides", function()
   Reset() local raid, tab = Goal("Raid", nil, { [FLASK] = 5 }), Goal("Bank tab", 100) Save()
   W.Say("!donate 2 flask of the titans") W.Say("!donate 5g")
-  -- not in there yet: a new goal with something given for it, an empty one, a change, and one you ended
+  -- not in there yet: a new goal with something given for it, an empty one, a change, and one you deleted
   local feast = Goal("Feast", nil, { [2589] = 20 }) W.Say("!donate 5 linen") W.Say("!donate 5g feast") W.Advance(1)
-  ns.NewGoal() raid.items[FLASK] = 9 ns.EndGoal(tab) W.Advance(1)
+  ns.NewGoal() raid.items[FLASK] = 9 ns.DeleteGoal(tab) W.Advance(1)
   Open() local dashed = 0
   for _, f in ipairs(W.frames) do if f.Paint and f:IsVisible() then
     W.tip = "" f:Run("OnEnter") if W.tip:find("gone after a /reload", 1, true) then dashed = dashed + 1 end end end
@@ -1058,11 +1114,11 @@ Test("after you log in the guild info decides", function()
   local info = W.info
   for _, wrong in ipairs({ "", "Hi\nSGG1BxxDamaged", (info:gsub("SGG1", "SGG2")) }) do W.info = wrong Login() Is(#ns.Guild().goals, 4) end
   W.info = info Login() Open()
-  Is(#ns.Guild().goals, 2) Is(raid.items[FLASK], 5) Is(raid.over, nil) Is(tab.over, nil) Is(ns.IsBehind(), false)
-  Is(Rows(raid), "Mirelle 2 13510") Is(#ns.Guild().gifts, 4)
-  Is(Rows(tab), "Mirelle 5g, Mirelle 5g") Is(Rows(nil), "Mirelle 5 2589")
-  -- one that was in there and isn't any more is over
-  W.info = "Hi" Login() Is(#ns.Guild().goals, 2) Is(#ns.OpenGoals(), 0) Is(#ns.Guild().gifts, 4)
+  Is(#ns.Guild().goals, 2) Is(raid.items[FLASK], 5) Is(raid.over, nil) Is(Rows(raid), "Mirelle 2 13510")
+  Is(#ns.Goals(), 1) Is(ns.Unsent(), 1, "what you deleted stays deleted") Is(ns.IsBehind(), true)
+  Is(Rows(nil), "Mirelle 5g, Mirelle 5 2589, Mirelle 5g") Is(#ns.Guild().gifts, 4)
+  -- one that was in there and isn't any more is deleted
+  W.info = "Hi" Login() Is(#ns.Guild().goals, 2) Is(#ns.OpenGoals(), 0) Is(#ns.Guild().gifts, 4) Is(ns.Unsent(), 0)
 end)
 
 -- everything that's saved about the guilds, always in the same order
@@ -1117,7 +1173,7 @@ Test("a guild's backup puts back what it was", function()
   W.Answer() W.Advance(1) Is(Books(), before) Is(ns.Unsent(), 0) Is(ns.IsBehind(), false)
   -- later it takes away what's newer, and says so
   W.CloseSettings() W.Advance(1)
-  W.Say("!donate 3g for the tab") ns.EndGoal(ns.FindGoal(raid.id)) W.Advance(1) Save() W.Advance(1) Is(#ns.OpenGoals(), 1)
+  W.Say("!donate 3g for the tab") ns.DeleteGoal(ns.FindGoal(raid.id)) W.Advance(1) Save() W.Advance(1) Is(#ns.OpenGoals(), 1)
   local after = Books()
   OpenSettings() On("Restore"):Click() W.Answer("  " .. text:sub(1, 90) .. "\n" .. text:sub(91) .. " ")
   Is(W.popup.text:match("go away: (%d+)"), "1") W.Answer() W.Advance(1)
@@ -1274,14 +1330,14 @@ Test("what somebody saw in the guild bank", function()
   for _, p in ipairs(all) do p.Login() end Wait(60, all) for _, p in ipairs(all) do Is(Gifts(p), Gifts(dorla)) end
 end)
 
-Test("a new one gets goals that are over as well", function()
+Test("a new one gets what people gave for deleted goals as well", function()
   local dorla, mirelle, brunda, all = Guild()
   Say(all, "!donate 20 runecloth", "Thrunk Ironjaw") Wait(60, all)
-  dorla.ns.EndGoal(dorla.ns.Goals()[2]) for _, p in ipairs(all) do p.W.info = dorla.ns.WholeInfo() p.W.Fire("GUILD_ROSTER_UPDATE") end
+  dorla.ns.DeleteGoal(dorla.ns.Goals()[2]) for _, p in ipairs(all) do p.W.info = dorla.ns.WholeInfo() p.W.Fire("GUILD_ROSTER_UPDATE") end
   Wait(60, all) for _, p in ipairs(all) do p.env.C_GuildInfo.GuildRoster() end Wait(5, all) Is(#mirelle.ns.OpenGoals(), 1)
   local thrunk = Person("Thrunk Ironjaw", function(w) w.info, w.now = dorla.W.info, dorla.W.now end)
   all[4] = thrunk Is(#thrunk.ns.Goals(), 0) Wait(60, all) Is(#thrunk.ns.OpenGoals(), 1)
-  Is(Gifts(thrunk), "Thrunk 20x14047 Feast") Is(thrunk.ns.FindGoal(2).over ~= nil, true) Is(thrunk.ns.FindGoal(2).items[RUNE], 200)
+  Is(Gifts(thrunk), "Thrunk 20x14047") Is(thrunk.ns.FindGoal(2).over ~= nil, true) Is(thrunk.ns.FindGoal(2).items[RUNE], 200)
 end)
 
 Test("nonsense in a hidden message does nothing", function()
@@ -1612,7 +1668,7 @@ Test("a second goal for gold doesn't change what was given before it", function(
   local feast = Goal("Raid feast", 50) Is(Rows(tab), "Mirelle 5g, Brunda 3g ok") Is(Rows(nil), "")
   W.Advance(600) W.Log("deposit", "Brunda Oak", GOLD, 20000) W.Advance(6)
   Is(Rows(tab), "Mirelle 5g, Brunda 3g ok") Is(Rows(nil), "Brunda 2g ok")
-  ns.EndGoal(tab) Is(Rows(nil), "Brunda 2g ok") W.Advance(60) W.Log("deposit", "Thrunk Ironjaw", GOLD, 10000) W.Advance(6)
+  ns.DeleteGoal(tab) Is(Rows(nil), "Brunda 2g ok, Mirelle 5g, Brunda 3g ok") W.Advance(60) W.Log("deposit", "Thrunk Ironjaw", GOLD, 10000) W.Advance(6)
   Is(Rows(feast), "Thrunk 1g ok")
 end)
 
@@ -1639,12 +1695,12 @@ Test("what was given first waits for the goal", function()
   -- it goes to the new goal right away, and waits again when the goal is deleted
   local raid = ns.NewGoal() raid.name = "Raid" W.Advance(1) Is(Rows(nil), "Mirelle 1 13510")
   ns.AddItem(raid, FLASK, 5) W.Advance(1) Is(Rows(raid), "Mirelle 1 13510") Is(Sees("1 of 5"), true) Is(Unassigned(), nil)
-  ns.EndGoal(raid) Is(#ns.Guild().goals, 1) Is(Rows(nil), "Mirelle 1 13510")
+  ns.DeleteGoal(raid) Is(#ns.Guild().goals, 1) Is(Rows(nil), "Mirelle 1 13510")
   raid = Goal("Raid", nil, { [FLASK] = 5 }) W.Advance(1) Is(Rows(nil), "") Is(Rows(raid), "Mirelle 1 13510")
   -- not again after you took it out
   for _, f in ipairs(W.frames) do if f:IsVisible() and f.item == raid then f:Click() break end end
   W.Advance(1) On("Undo"):Click() W.Advance(1) Is(Rows(nil), "Mirelle 1 13510")
-  ns.EndGoal(raid) ns.ReopenGoal(raid) Is(Rows(nil), "Mirelle 1 13510")
+  ns.DeleteGoal(raid) ns.BringBack({ raid }) Is(Rows(nil), "Mirelle 1 13510")
 end)
 
 Test("what waits goes to a goal that asks for it later on, if it's the only one", function()

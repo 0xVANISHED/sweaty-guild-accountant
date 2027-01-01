@@ -28,7 +28,7 @@ local function Leaders()
     p[kind] = p[kind] + amount
   end
 
-  for _, goal in ipairs(ns.Goals()) do
+  for _, goal in ipairs(ns.Goals(true)) do
     if not goal.gold then
       for _, n in pairs(goal.items) do report.need = report.need + n end
     end
@@ -37,7 +37,7 @@ local function Leaders()
     if row.earlier then
       report.copper, report.items = report.copper + (row.copper or 0), report.items + (row.qty or 0)
     elseif not row.cancelled and not row.passed and (row.copper or row.item) then
-      local goal = row.goal and ns.FindGoal(row.goal)
+      local goal = ns.FindGoal(row.goal or row.was)
       local need = goal and not goal.gold and goal.items[row.item]
       report.since = row.t -- the newest one is first
       if row.copper then
