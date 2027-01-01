@@ -819,7 +819,8 @@ Test("what a deleted goal got waits for another one, unless it had everything", 
   end
   Delete(raid) Is(Sees("Its 2 donations go to Unassigned donations."), true) On("Sure?"):Click() W.Advance(1)
   Is(Card(raid), nil) Is(Sees("Raid is deleted."), true) Is(Rows(nil), "Brunda 1 13510, Mirelle 2 13510")
-  Is(ns.Leaderboard(), report) Is(#ns.Guild().gifts, 4)
+  Is(#ns.Guild().gifts, 4) Is(report:find("LOOT PILE", 1, true), nil)
+  report = ns.Leaderboard() assert(report:find("LOOT PILE (not for a goal)\n 1 Mirelle Dawn                2 items", 1, true), report)
   Delete(tab) Is(Sees("What people gave still counts in the report."), true) On("Sure?"):Click() W.Advance(1)
   Is(Rows(nil), "Brunda 1 13510, Mirelle 2 13510") Is(ns.Leaderboard(), report) Is(ns.Unsent(), 2)
   -- it stays there until you pick another goal, and undo brings the rest back
@@ -908,7 +909,7 @@ Test("an item without an amount is always needed", function()
   W.Say("!donate flask of the titans") W.Say("!donate 30 runecloth") W.Advance(1)
   Is(Needs(), "Runecloth: always needed, 30 so far, Flask of the Titans: 1 of 2")
   W.Say("!donate flask of the titans") W.Advance(1) Is(ns.Share(goal), 1) Is(Needs():match("[^,]+$"), " Flask of the Titans: 2 of 2")
-  Is(ns.Leaderboard():find("LOOT PILE", 1, true) ~= nil, true)
+  Is(ns.Leaderboard():find("GOODIES", 1, true) ~= nil, true)
   -- with nothing else in it there's no end
   goal.items[FLASK] = nil ns.Changed() W.Advance(1) Is(ns.Share(goal), 0) Is(Sees("30 so far"), true)
   -- one is an amount like any other
@@ -1756,6 +1757,7 @@ Test("the leaderboard ranks each kind its own way", function()
   W.Say("!donate 5 greater arcane elixir") W.Say("!donate 50 runecloth") W.Say("!donate 20 linen cloth", "Brunda Oak")
   ns.AddGift(tab, "Someone Else", "1g") W.Advance(1)
   for _, row in ipairs(ns.GiftsOf(tab)) do if row.copper == 990000 then ns.CancelGift(row) end end
+  W.Say("!donate 30 silk cloth", "Brunda Oak") W.Say("!donate my old boots") W.Advance(1)
   Is(ns.Leaderboard(), table.concat({ "```",
     "          SWEATY GUILD GOALS",
     (" "):rep(math.floor((38 - #GetGuildInfo("player")) / 2)) .. GetGuildInfo("player"),
@@ -1772,21 +1774,51 @@ Test("the leaderboard ranks each kind its own way", function()
     " 1 Mirelle Dawn                    20%",
     " 2 Thrunk Ironjaw                  20%",
     ("-"):rep(38),
-    "     LOOT PILE (all other items)",
-    " 1 Mirelle Dawn                     50",
-    " 2 Brunda Oak                       20",
+    "     GOODIES (more for the goals)",
+    " 1 Mirelle Dawn               50 items",
     ("-"):rep(38),
     "               JACKPOT",
     "         10g from Brunda Oak",
     ("="):rep(38),
-    "ALL OF US           18g 50s + 83 items",
+    "      LOOT PILE (not for a goal)",
+    " 1 Brunda Oak                 50 items",
+    ("="):rep(38),
+    "ALL OF US          18g 50s + 113 items",
     "        keep juicein' the bank", "```" }, "\n"))
   local sheet, preview = ns.LeaderSheet()
-  Is(sheet, "Name\tGold\tNeeded items\tShare of goals\tOther items\n"
-    .. "Brunda Oak\t12.0000\t\t\t20\nMirelle Dawn\t5.5000\t5\t20.0%\t50\nSomeone Else\t1.0000\t\t\t\n"
-    .. "Thrunk Ironjaw\t\t5\t20.0%\t")
-  Is(preview:match("\n(Mir[^\n]*)"), "Mirelle Dawn    5.5000   5             20.0%           50         ")
-  Is(ns.LeaderSheet(true):match("\n(Mir[^\n]*)"), "Mirelle Dawn,5.5000,5,20.0%,50")
+  Is(sheet, "Name\tGold\tNeeded items\tShare of goals\tMore items\tGold (no goal)\tItems (no goal)\n"
+    .. "Brunda Oak\t12.0000\t\t\t\t\t50\nMirelle Dawn\t5.5000\t5\t20.0%\t50\t\t\n"
+    .. "Someone Else\t1.0000\t\t\t\t\t\nThrunk Ironjaw\t\t5\t20.0%\t\t\t")
+  Is(preview:match("\n(Mir[^\n]*)"):gsub(" +", " "), "Mirelle Dawn 5.5000 5 20.0% 50 ")
+  Is(ns.LeaderSheet(true):match("\n(Mir[^\n]*)"), "Mirelle Dawn,5.5000,5,20.0%,50,,")
+end)
+
+Test("the leaderboard only has what there's something to say about", function()
+  local function Parts()
+    local parts = {}
+    for _, part in ipairs({ "COLD HARD CASH", "KEEPS US STOCKED", "GOODIES", "JACKPOT", "LOOT PILE" }) do
+      if ns.Leaderboard():find(part, 1, true) then parts[#parts + 1] = part end
+    end
+    return table.concat(parts, ", ")
+  end
+  local function Row(n) for _, row in ipairs(ns.Gifts()) do if (row.copper or row.qty) == n then return row end end end
+  Reset() local tab = Goal("Bank tab", 100)
+  W.Say("!donate 10g", "Brunda Oak") W.Advance(1) Is(Parts(), "COLD HARD CASH")
+  W.Say("!donate 7g") W.Advance(1) Is(Parts(), "COLD HARD CASH", "10g from Brunda is on top already")
+  W.Say("!donate 4g") W.Advance(1) Is(Parts(), "COLD HARD CASH, JACKPOT")
+  local raid = Goal("Raid", nil, { [FLASK] = 8 }) Is(Parts(), "COLD HARD CASH, JACKPOT")
+  W.Say("!donate 1 flask of the titans") W.Advance(1) Is(Parts(), "COLD HARD CASH, KEEPS US STOCKED, JACKPOT")
+  W.Say("!donate 30 silk cloth") W.Advance(1) Is(Parts(), "COLD HARD CASH, KEEPS US STOCKED, JACKPOT, LOOT PILE")
+  ns.Assign(Row(30), tab) Is(Parts(), "COLD HARD CASH, KEEPS US STOCKED, GOODIES, JACKPOT")
+  -- a goal that's deleted doesn't count any more, only if it had everything
+  ns.DeleteGoal(raid) Is(Parts(), "COLD HARD CASH, GOODIES, JACKPOT, LOOT PILE")
+  ns.BringBack(ns.LastDeleted()) raid.items[FLASK] = 1 ns.Changed() ns.DeleteGoal(raid)
+  Is(Parts(), "COLD HARD CASH, KEEPS US STOCKED, GOODIES, JACKPOT")
+  -- gold that waits is at the bottom, above the items
+  ns.Assign(Row(100000), nil) ns.Assign(Row(30), nil)
+  Is(Parts(), "COLD HARD CASH, KEEPS US STOCKED, JACKPOT, LOOT PILE")
+  assert(ns.Leaderboard():find("LOOT PILE (not for a goal)\n 1 Brunda Oak                      10g\n" .. ("-"):rep(38)
+    .. "\n 1 Mirelle Dawn               30 items\n=", 1, true), ns.Leaderboard())
 end)
 
 Test("the leaderboard counts a gift once, for who it's from", function()
@@ -1812,7 +1844,7 @@ Test("a long leaderboard is still one Discord message", function()
   Is(long <= 2000 and long > 1900, true, long)
   for line in board:gmatch("[^\n]+") do assert(select(2, line:gsub("[^\128-\191]", "")) <= 38, line) end
   assert(board:find("COLD HARD CASH\n 1 Gärtner", 1, true)) assert(board:find("    %+ %d+ more"))
-  assert(board:find("KEEPS US STOCKED", 1, true)) assert(board:find("LOOT PILE", 1, true))
+  assert(board:find("KEEPS US STOCKED", 1, true)) assert(board:find("GOODIES", 1, true))
   Is(select(2, ns.LeaderSheet():gsub("\n", "")), 90, "everybody is on the sheet")
 end)
 
