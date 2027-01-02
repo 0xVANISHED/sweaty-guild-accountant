@@ -6270,6 +6270,36 @@ Test("without a guild a character has its own books, and they come along to a ne
   Eq(ns.OwedToGuild(), 0) Eq(Dump(ns.db.guilds["Night Shift"]), before) Eq(ns.Totals("personal").gross, 100)
 end)
 
+Test("the line after a sale only says what you owe if something of the guild's sold", function()
+  local ns = Reset()
+  local function Sells(...)
+    for _, sale in ipairs({ ... }) do W.SaleMail(sale[1], 1, sale[2], sale[2] * 0.05, 50) end
+    Mail()
+    return Plain(W.prints[#W.prints]):match("|r (.+)")
+  end
+  local function Post(id, price)
+    W.bags = { { id = id, qty = 1 } } C_AuctionHouse.PostItem({ slot = 1 }, 2, 1, nil, price) W.Advance(1)
+  end
+  ns.db.journal[1] = { type = "Vendored", side = "guild", guild = ns.GuildKey(), name = "Old Bread", qty = 1, gross = 1,
+    net = 1, t = W.now, char = ns.Me() }
+  Eq(ns.OwedToGuild(), 1)
+  Post(SWORD, 95000) Eq(Sells({ "Sword of Testing", 95000 }), "Booked 1 sale of your own, 9g 2s 50c after the cut.")
+  Eq(ns.db.journal[#ns.db.journal].side, "personal") Eq(ns.OwedToGuild(), 1, "still owed")
+  Post(SWORD, 20000) Post(FLASK, 10000)
+  Eq(Sells({ "Sword of Testing", 20000 }, { W.items[FLASK][1], 10000 }),
+    "Booked 2 sales of your own, 2g 85s 0c after the cut.")
+  -- the guild's, alone and with one of yours
+  W.bags = { { id = SWORD, qty = 1 } } ns.TagFromBags(W.Link(SWORD), 1) Post(SWORD, 10000)
+  Eq(Sells({ "Sword of Testing", 10000 }), "Booked 1 sale, 95s 0c after the cut. You owe the guild 95s 1c.")
+  W.bags = { { id = SWORD, qty = 1 } } ns.TagFromBags(W.Link(SWORD), 1) Post(SWORD, 30000) Post(FLASK, 10000)
+  Eq(Sells({ "Sword of Testing", 30000 }, { W.items[FLASK][1], 10000 }),
+    "Booked 2 sales, 3g 80s 0c after the cut. You owe the guild 3g 80s 1c.")
+  -- nobody knows whose it was yet
+  W.bags = { { id = SWORD, qty = 1 } } ns.TagFromBags(W.Link(SWORD), 1) W.Advance(5000) W.bags = {}
+  Eq(Sells({ "Sword of Testing", 40000 }), "Booked 1 sale, 3g 80s 0c after the cut.")
+  Eq(ns.db.journal[#ns.db.journal].unsure, true)
+end)
+
 Test("leave a guild with gold owed and auctions up, have none, join another, and come back", function()
   Reset() local ash, OLD = Dawn(), "Dawn Patrol"
   ash.bank = { { id = ORE, qty = 20 }, { id = SWORD, qty = 1 }, { id = FLASK, qty = 5 }, { id = JUNK, qty = 4 } }

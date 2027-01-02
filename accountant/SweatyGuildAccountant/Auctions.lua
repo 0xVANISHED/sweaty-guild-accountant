@@ -516,15 +516,21 @@ local function BookMails(books)
     seen.n = math.max(seen.n, #mails)
   end
   if sold == 0 then return end
-  ns.Print("Booked %d %s, %s after the cut. You owe the guild %s.", sold, sold == 1 and "sale" or "sales",
-    ns.Coins(income), ns.Coins(math.max(0, ns.OwedToGuild())))
-  -- some of it can be from before you left a guild
-  local left = {}
+  -- what you owe is only worth a word if something of a guild's sold. it can be from before you left that guild
+  local own, guilds = true, {}
   for i = booked + 1, #ns.db.journal do
-    local guildKey = ns.db.journal[i].guild
-    if guildKey and guildKey ~= ns.GuildKey() then left[guildKey] = true end
+    local row = ns.db.journal[i]
+    if row.type == "Sale" and (row.guild or row.unsure) then own = false end
+    if row.type == "Sale" and row.guild then guilds[row.guild] = true end
   end
-  for guildKey in pairs(left) do
+  local text = ("Booked %d %s%s, %s after the cut."):format(sold, sold == 1 and "sale" or "sales",
+    own and " of your own" or "", ns.Coins(income))
+  local current = ns.GuildKey()
+  if current and guilds[current] then
+    text, guilds[current] = text .. " You owe the guild " .. ns.Coins(math.max(0, ns.OwedToGuild())) .. ".", nil
+  end
+  ns.Print(text)
+  for guildKey in pairs(guilds) do
     ns.Print("You owe %s %s.", guildKey, ns.Coins(math.max(0, ns.OwedToGuild(guildKey))))
   end
 end
